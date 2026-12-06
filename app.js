@@ -160,6 +160,44 @@ const press = (g, v) => g.querySelectorAll("button").forEach((x) => x.setAttribu
 const field = (label, ...kids) => { const f = el("div", "field"); const l = el("div", "flabel"); l.textContent = label; f.append(l, ...kids); return f; };
 const cm = (mm) => (Math.round(mm) / 10).toFixed(1);
 
+// 開くのにパスワードが必要なPDF：その場でパスワードを聞く。
+// パスワードはこの画面の中で使うだけで、どこにも保存・送信しない。
+// 戻り値：保護を外したPDF（やめたときは null）
+function askPassword(box, status, bytes) {
+  status.className = "pwask";
+  status.innerHTML = `<div><b>このPDFはパスワードで保護されています</b><br>
+    <small>PDFを作った人から聞いたパスワードを入れてください（開く用・編集用のどちらでも大丈夫です）。</small></div>
+    <form class="pwrow"><input type="password" autocomplete="off" aria-label="PDFのパスワード" placeholder="パスワード">
+    <button class="btn primary" type="submit">開く</button></form>
+    <div class="err" hidden></div>
+    <button class="btn ghost" type="button">このPDFはやめる</button>`;
+  const form = status.querySelector("form"), inp = form.querySelector("input");
+  const msg = status.querySelector(".err"), quit = status.querySelector(".btn.ghost");
+  const go = form.querySelector("button");
+  inp.focus();
+  return new Promise((resolve) => {
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!inp.value) { inp.focus(); return; }
+      go.disabled = true; go.textContent = "確認中…";
+      try {
+        const u = await PDFDecrypt.unlock(bytes, inp.value);
+        inp.value = "";
+        status.className = "busy";
+        status.innerHTML = '<span class="spin"></span>読み込んでいます…';
+        resolve(u);
+      } catch (err) {
+        msg.hidden = false;
+        msg.textContent = err.message === "WRONG_PASSWORD" ? "パスワードが違います。もう一度入れてください。" : `開けませんでした（${err.message}）`;
+        inp.select();
+      } finally {
+        go.disabled = false; go.textContent = "開く";
+      }
+    });
+    quit.addEventListener("click", () => resolve(null));
+  });
+}
+
 const VIEW_PAD = 12;   // プレビューで紙の外側に見せる余白(mm)。はみ出た部分と寸法を見せる
 
 async function handle(files) {
@@ -186,11 +224,13 @@ async function handle(files) {
       const u = await PDFDecrypt.unlock(bytes);
       bytes = u.bytes; locked = u.encrypted;
     } catch (e) {
-      if (e.message === "NEED_PASSWORD" || e.message === "UNSUPPORTED") {
+      if (e.message === "NEED_PASSWORD") {
+        const u = await askPassword(box, status, bytes);
+        if (!u) { box.remove(); if (!results.children.length) $("clear").hidden = true; continue; }
+        bytes = u.bytes; locked = true;
+      } else if (e.message === "UNSUPPORTED") {
         status.className = "err";
-        status.textContent = e.message === "NEED_PASSWORD"
-          ? "このPDFは開くのにパスワードが必要なため、変換できません。"
-          : "このPDFは特殊な方法で保護されているため、変換できません。";
+        status.textContent = "このPDFは特殊な方法で保護されているため、変換できません。";
         continue;
       }
       // それ以外は保護なしとして、そのまま進める

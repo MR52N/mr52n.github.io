@@ -1,6 +1,6 @@
 // 保護（暗号化）されたPDFを、この端末の中だけで読めるようにする。
 // 大学の配布PDFなどに多い「開くのにパスワードは要らないが、編集などが制限されたPDF」が対象。
-// 開くのにパスワードが必要なPDFは対象外（エラーを出す）。
+// 開くのにパスワードが必要なPDFは、正しいパスワード（開く用・権限用のどちらでも）を入れれば読める。
 // 対応：RC4（40・128bit）、AES-128、AES-256（PDF 2.0）
 "use strict";
 
@@ -114,11 +114,10 @@ const PDFDecrypt = (() => {
   const num = (o, d) => (o instanceof L.PDFNumber ? o.asNumber() : d);
 
   // 暗号の鍵を求める（パスワードなしで開けるPDFだけ）
-  async function makeKey(E, id0) {
+  async function makeKey(E, id0, password) {
     const V = num(E.lookup(L.PDFName.of("V")), 0);
     const R = num(E.lookup(L.PDFName.of("R")), 2);
     const O = bytesOf(E.lookup(L.PDFName.of("O"))), U = bytesOf(E.lookup(L.PDFName.of("U")));
-    const pw = new Uint8Array(0);
     let stm = "rc4", str = "rc4";
     if (V === 4 || V === 5) {
       const CF = E.lookup(L.PDFName.of("CF"));
@@ -135,35 +134,60 @@ const PDFDecrypt = (() => {
     const encMetaObj = E.lookup(L.PDFName.of("EncryptMetadata"));
     const encMeta = !(encMetaObj instanceof L.PDFBool) || encMetaObj.asBoolean();
 
+    const z = new Uint8Array(0);
     if (R >= 5) {
-      const ok = R === 5
-        ? eq(await sha("SHA-256", cat(pw, U.subarray(32, 40))), U, 32)
-        : eq(await hash2B(pw, U.subarray(32, 40), new Uint8Array(0)), U, 32);
-      if (!ok) throw new Error("NEED_PASSWORD");
-      const ik = R === 5 ? await sha("SHA-256", cat(pw, U.subarray(40, 48)))
-        : await hash2B(pw, U.subarray(40, 48), new Uint8Array(0));
-      const UE = bytesOf(E.lookup(L.PDFName.of("UE")));
-      const key = await aesDecNoPad(ik, new Uint8Array(16), UE.subarray(0, 32));
-      return { key, stm, str, encMeta, perObject: false };
+      // AES-256：パスワードはUTF-8。開く用（ユーザー）と、権限用（オーナー）の両方を試す
+      const p = enc.encode(password.normalize("NFKC")).subarray(0, 127);
+      const H = (pw, salt, ud) => (R === 5 ? sha("SHA-256", cat(pw, salt, ud)) : hash2B(pw, salt, ud));
+      const U48 = U.subarray(0, 48), iv0 = new Uint8Array(16);
+      if (eq(await H(p, U.subarray(32, 40), z), U, 32)) {
+        const UE = bytesOf(E.lookup(L.PDFName.of("UE")));
+        const key = await aesDecNoPad(await H(p, U.subarray(40, 48), z), iv0, UE.subarray(0, 32));
+        return { key, stm, str, encMeta, perObject: false };
+      }
+      if (p.length && eq(await H(p, O.subarray(32, 40), U48), O, 32)) {
+        const OE = bytesOf(E.lookup(L.PDFName.of("OE")));
+        const key = await aesDecNoPad(await H(p, O.subarray(40, 48), U48), iv0, OE.subarray(0, 32));
+        return { key, stm, str, encMeta, perObject: false };
+      }
+      throw new Error(password ? "WRONG_PASSWORD" : "NEED_PASSWORD");
     }
 
     let n = R === 2 ? 5 : num(E.lookup(L.PDFName.of("Length")), 40) / 8;
     if (stm === "aes" || str === "aes") n = 16;
     const P = new Uint8Array(4);
     new DataView(P.buffer).setInt32(0, num(E.lookup(L.PDFName.of("P")), 0), true);
-    let h = md5(cat(PAD, O.subarray(0, 32), P, id0, R >= 4 && !encMeta ? new Uint8Array([255, 255, 255, 255]) : new Uint8Array(0)));
-    if (R >= 3) for (let i = 0; i < 50; i++) h = md5(h.subarray(0, n));
-    const key = h.slice(0, n);
-    // パスワードなしで開けるか確かめる
-    let ok;
-    if (R === 2) ok = eq(rc4(key, PAD), U, 32);
-    else {
+    // パスワードを32バイトにそろえる（足りない分は決まった並びで埋める）
+    const padPw = (s) => {
+      const b = new Uint8Array(Array.from(s, (c) => c.charCodeAt(0) & 255)).subarray(0, 32);
+      return cat(b, PAD.subarray(0, 32 - b.length));
+    };
+    const keyFor = (pp) => {
+      let h = md5(cat(pp, O.subarray(0, 32), P, id0, R >= 4 && !encMeta ? new Uint8Array([255, 255, 255, 255]) : z));
+      if (R >= 3) for (let i = 0; i < 50; i++) h = md5(h.subarray(0, n));
+      return h.slice(0, n);
+    };
+    const check = (key) => {
+      if (R === 2) return eq(rc4(key, PAD), U, 32);
       let x = rc4(key, md5(cat(PAD, id0)));
       for (let i = 1; i <= 19; i++) x = rc4(key.map((b) => b ^ i), x);
-      ok = eq(x, U, 16);
+      return eq(x, U, 16);
+    };
+    // 1. 開く用のパスワードとして試す
+    let key = keyFor(padPw(password));
+    if (check(key)) return { key, stm, str, encMeta, perObject: true };
+    // 2. 権限用（オーナー）のパスワードとして試す：そこから開く用のパスワードを取り出す
+    if (password) {
+      let h = md5(padPw(password));
+      if (R >= 3) for (let i = 0; i < 50; i++) h = md5(h);
+      const ok = h.slice(0, n);
+      let up = O.subarray(0, 32);
+      if (R === 2) up = rc4(ok, up);
+      else for (let i = 19; i >= 0; i--) up = rc4(ok.map((b) => b ^ i), up);
+      key = keyFor(up);
+      if (check(key)) return { key, stm, str, encMeta, perObject: true };
     }
-    if (!ok) throw new Error("NEED_PASSWORD");
-    return { key, stm, str, encMeta, perObject: true };
+    throw new Error(password ? "WRONG_PASSWORD" : "NEED_PASSWORD");
   }
 
   function objKey(K, ref, aes) {
@@ -200,7 +224,8 @@ const PDFDecrypt = (() => {
   }
 
   // bytes：元のPDF。保護されていなければそのまま返す。保護されていれば解除したPDFを返す（端末の中だけ）
-  async function unlock(bytes) {
+  // password：開く用か権限用のパスワード（なければ空のまま試す）。どこにも保存しない
+  async function unlock(bytes, password = "") {
     const OSP = L.PDFObjectStreamParser, orig = OSP.forStream;
     const PP = L.PDFParser.prototype, origHead = PP.parseIndirectObjectHeader;
     const held = [];
@@ -224,7 +249,7 @@ const PDFDecrypt = (() => {
     if (!filter || filter.asString() !== "/Standard") throw new Error("UNSUPPORTED");
     const idArr = ctx.lookup(ctx.trailerInfo.ID);
     const id0 = idArr instanceof L.PDFArray ? bytesOf(idArr.lookup(0)) : new Uint8Array(0);
-    const K = await makeKey(E, id0);
+    const K = await makeKey(E, id0, password);
 
     const skip = encRef instanceof L.PDFRef ? encRef : null;
     for (const [ref, obj] of ctx.enumerateIndirectObjects()) {
