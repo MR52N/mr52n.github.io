@@ -18,23 +18,13 @@ const TOOLS = {
       const out = await PDFDocument.create();
       const pages = src.getPages();
       const info = [];
+      let first = null;
       for (const p of pages) {
         const { width: w, height: h } = p.getSize();            // pt
         const own = ((p.getRotation().angle % 360) + 360) % 360;
-        const r = (own + opt.rotate) % 360;                      // 時計回りの回転
-        const side = r === 90 || r === 270;
-        const dwMM = (side ? h : w) / MM, dhMM = (side ? w : h) / MM;  // 見た目の大きさ(mm)
-
-        let s = 1;
-        if (opt.size === "fit") s = Math.min((B5.w - 2 * FIT_MARGIN) / dwMM, (B5.h - 2 * FIT_MARGIN) / dhMM);
-        else if (opt.size === "custom") s = Math.max(1, Math.min(400, opt.percent || 100)) / 100;
-        const DW = dwMM * s, DH = dhMM * s;                      // 置いたときの大きさ(mm)
-
-        let left = 0, top = 0;
-        if (opt.pos === "center" || opt.size === "fit") {
-          left = Math.max(0, (B5.w - DW) / 2);
-          top = Math.max(0, (B5.h - DH) / 2);
-        }
+        if (!first) first = { w, h, own };
+        const L = layout(w, h, own, opt);
+        const { r, s, left, top } = L;
 
         const page = out.addPage([A4.w * MM, A4.h * MM]);
         if (p.node.Contents()) {
@@ -53,12 +43,32 @@ const TOOLS = {
             borderColor: rgb(0.6, 0.6, 0.6), borderWidth: 0.4,
           });
         }
-        info.push({ dwMM, dhMM, s, DW, DH, left, top, over: left + DW > B5.w + 0.5 || top + DH > B5.h + 0.5 });
+        info.push(L);
       }
-      return { pdf: await out.save(), pages: pages.length, info };
+      return { pdf: await out.save(), pages: pages.length, info, first };
     },
   },
 };
+
+// 1ページをどの大きさ・位置に置くかを計算する（プレビューと変換で共通）
+// w, h: 元ページの大きさ(pt)  own: 元ページの回転  opt: 設定
+function layout(w, h, own, opt) {
+  const r = (own + opt.rotate) % 360;                        // 時計回りの回転
+  const side = r === 90 || r === 270;
+  const dwMM = (side ? h : w) / MM, dhMM = (side ? w : h) / MM;   // 見た目の大きさ(mm)
+  const fitS = Math.min((B5.w - 2 * FIT_MARGIN) / dwMM, (B5.h - 2 * FIT_MARGIN) / dhMM);
+  let s = 1;
+  if (opt.size === "fit") s = fitS;
+  else if (opt.size === "custom") s = Math.max(10, Math.min(400, opt.percent || 100)) / 100;
+  const DW = dwMM * s, DH = dhMM * s;                        // 置いたときの大きさ(mm)
+  let left = 0, top = 0;
+  if (opt.pos === "center" || opt.size === "fit") {
+    left = Math.max(0, (B5.w - DW) / 2);
+    top = Math.max(0, (B5.h - DH) / 2);
+  }
+  return { r, s, fitS, dwMM, dhMM, DW, DH, left, top,
+    over: left + DW > B5.w + 0.5 || top + DH > B5.h + 0.5 };
+}
 
 // 情報漏洩対策：元のPDFはメモリ上で読むだけで、端末にもサーバーにも保存しない。
 // 変換結果も、「消去」・画面を閉じたときに破棄する。
@@ -151,9 +161,11 @@ async function handle(files) {
     // 設定
     const set = el("div", "set");
     const rowSize = el("div", "field", '<div class="flabel">大きさ</div>');
-    const segSize = seg("size", [["actual", "原寸"], ["fit", "B5に合わせる"], ["custom", "倍率を指定"]], opt.size);
-    const pct = el("div", "pct", '<input type="number" min="10" max="400" step="1" value="100" inputmode="numeric" aria-label="倍率"><span>%</span>');
-    pct.hidden = true;
+    const segSize = seg("size", [["actual", "原寸"], ["fit", "B5に合わせる"], ["custom", "自由に"]], opt.size);
+    const pct = el("div", "pct",
+      '<input type="range" min="10" max="400" step="1" value="100" aria-label="倍率（スライダー）">' +
+      '<input type="number" min="10" max="400" step="1" value="100" inputmode="numeric" aria-label="倍率"><span>%</span>');
+    const [range, num] = pct.querySelectorAll("input");
     rowSize.append(segSize, pct);
     const rowRot = el("div", "field", '<div class="flabel">向き</div>');
     rowRot.append(seg("rotate", [["0", "そのまま"], ["90", "90°回す"]], "0"));
@@ -171,20 +183,30 @@ async function handle(files) {
     const btns = el("div", "row");
     box.append(set, pv, warn, btns);
 
+    // 図と数字だけを即座に更新（スライダーを動かしている間）
+    let first = null;
+    const show = (L) => {
+      fig.innerHTML = preview(L);
+      pvTxt.innerHTML = `<div class="lbl">印刷すると</div>
+        <div class="big">${Math.round(L.DW)}×${Math.round(L.DH)}mm（${Math.round(L.s * 100)}%）</div>
+        <div class="lbl" style="margin-top:8px">B5にするには</div>
+        <div class="big">右 2.8cm・下 4.0cm を切る</div>`;
+      if (opt.size !== "custom") { range.value = num.value = Math.round(L.s * 100); }
+      segPos.style.opacity = opt.size === "fit" ? ".45" : "";
+    };
+    let timer = 0;
+    const later = () => { clearTimeout(timer); timer = setTimeout(update, 300); };
+
     const update = async () => {
       try {
         let r = await TOOLS.placeOnB5.run(item.bytes, opt);
+        first = r.first;
         const i0 = r.info[0];
         meta.textContent = `元の大きさ ${Math.round(i0.dwMM)}×${Math.round(i0.dhMM)}mm・${r.pages}ページ`;
-        fig.innerHTML = preview(i0);
-        pvTxt.innerHTML = `<div class="lbl">印刷すると</div>
-          <div class="big">${Math.round(i0.DW)}×${Math.round(i0.DH)}mm（${Math.round(i0.s * 100)}%）</div>
-          <div class="lbl" style="margin-top:8px">B5にするには</div>
-          <div class="big">右 2.8cm・下 4.0cm を切る</div>`;
+        show(i0);
         const over = r.info.map((x, k) => (x.over ? k + 1 : 0)).filter(Boolean);
         warn.hidden = !over.length;
         warn.textContent = over.length ? `${over.join(", ")}ページ目はB5からはみ出します。「B5に合わせる」か倍率を下げてください。` : "";
-        segPos.style.opacity = opt.size === "fit" ? ".45" : "";
 
         if (item.url) { URL.revokeObjectURL(item.url); tempUrls.delete(item.url); }
         const outName = f.name.replace(/\.pdf$/i, "") + TOOLS.placeOnB5.suffix + ".pdf";
@@ -219,13 +241,18 @@ async function handle(files) {
       g.querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
       const k = g.dataset.name, v = b.dataset.v;
       opt[k] = k === "rotate" ? Number(v) : v;
-      if (k === "size") pct.hidden = v !== "custom";
+      if (k === "size" && v === "custom") opt.percent = Number(range.value);
       update();
     });
-    pct.querySelector("input").addEventListener("input", (e) => {
-      opt.percent = Number(e.target.value) || 100;
-      update();
-    });
+    const onPct = (v) => {
+      v = Math.max(10, Math.min(400, Math.round(Number(v) || 100)));
+      opt.size = "custom"; opt.percent = v;
+      segSize.querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", String(x.dataset.v === "custom")));
+      if (first) show(layout(first.w, first.h, first.own, opt));
+      later();
+    };
+    range.addEventListener("input", () => { num.value = range.value; onPct(range.value); });
+    num.addEventListener("input", () => { if (num.value) { range.value = num.value; onPct(num.value); } });
     rowFrame.querySelector("input").addEventListener("change", (e) => { opt.frame = e.target.checked; update(); });
 
     await update();
