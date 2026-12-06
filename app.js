@@ -4,17 +4,32 @@
 "use strict";
 
 const MM = 72 / 25.4;                       // 1mm = 2.835pt
-const A4 = { w: 210, h: 297 };              // mm
-const B5 = { w: 182, h: 257 };              // mm（A4の左上に置く）
-const FIT_MARGIN = 5;                       // 「B5に合わせる」ときの余白(mm)。プリンターの印刷できない縁を避ける
+const A4P = { w: 210, h: 297 }, B5P = { w: 182, h: 257 };   // JIS B5（日本のノート）
+// 縦：A4縦の左上にB5縦  横：A4横の左上にB5横
+const sheet = (o) => (o === "land"
+  ? { A: { w: A4P.h, h: A4P.w }, B: { w: B5P.h, h: B5P.w } }
+  : { A: A4P, B: B5P });
+const FIT_MARGIN = 5;                       // 「B5いっぱい」のときの余白(mm)。プリンターの印刷できない縁を避ける
 const PCT_MIN = 10, PCT_MAX = 400;
+
+// よくある紙の大きさ（mm）。元のPDFが何の大きさかを表示して、安心して使えるように
+const PAPER = [["A3", 297, 420], ["A4", 210, 297], ["A5", 148, 210], ["A6", 105, 148],
+  ["B4", 257, 364], ["B5", 182, 257], ["B6", 128, 182], ["B5（国際規格・JISより少し小さい）", 176, 250],
+  ["レター", 215.9, 279.4], ["はがき", 100, 148]];
+function paperName(w, h) {
+  const a = Math.min(w, h), b = Math.max(w, h);
+  for (const [n, x, y] of PAPER) if (Math.abs(a - x) < 2.5 && Math.abs(b - y) < 2.5) return n;
+  return "";
+}
 
 const TOOLS = {
   placeOnB5: {
     suffix: "_A4印刷用",
-    // opt: { size: "actual"|"fit"|"custom", percent, rotate: 0|90, pos: "topleft"|"center"|"free", dx, dy, frame }
+    // opt: { orient: "port"|"land", size: "actual"|"fit"|"custom", percent, rotate: 0|90,
+    //        pos: "topleft"|"center"|"free", dx, dy, frame }
     async run(bytes, opt) {
       const { PDFDocument, degrees, rgb } = PDFLib;
+      const { A, B } = sheet(opt.orient);
       const src = await PDFDocument.load(bytes, { ignoreEncryption: true });
       const out = await PDFDocument.create();
       const pages = src.getPages();
@@ -26,11 +41,11 @@ const TOOLS = {
         const L = layout(w, h, own, opt);
         const { r, s, left, top } = L;
 
-        const page = out.addPage([A4.w * MM, A4.h * MM]);
+        const page = out.addPage([A.w * MM, A.h * MM]);
         if (p.node.Contents()) {
           // 画像にせずPDFのまま置くので、拡大しても文字や線はくっきりのまま
           const emb = await out.embedPage(p);
-          const X0 = left * MM, Ytop = (A4.h - top) * MM, sw = w * s, sh = h * s;
+          const X0 = left * MM, Ytop = (A.h - top) * MM, sw = w * s, sh = h * s;
           let o;
           if (r === 90) o = { x: X0, y: Ytop, rotate: degrees(-90) };
           else if (r === 180) o = { x: X0 + sw, y: Ytop, rotate: degrees(180) };
@@ -39,8 +54,9 @@ const TOOLS = {
           page.drawPage(emb, { ...o, xScale: s, yScale: s });
         }
         if (opt.frame) {
+          // 切り取り線：B5の大きさの細い灰色の線
           page.drawRectangle({
-            x: 0, y: (A4.h - B5.h) * MM, width: B5.w * MM, height: B5.h * MM,
+            x: 0, y: (A.h - B.h) * MM, width: B.w * MM, height: B.h * MM,
             borderColor: rgb(0.6, 0.6, 0.6), borderWidth: 0.4,
           });
         }
@@ -54,10 +70,11 @@ const TOOLS = {
 // 1ページをどの大きさ・位置に置くかを計算する（プレビューと変換で共通）
 // w, h: 元ページの大きさ(pt)  own: 元ページの回転  opt: 設定
 function layout(w, h, own, opt) {
+  const { B } = sheet(opt.orient);
   const r = (own + opt.rotate) % 360;                        // 時計回りの回転
   const side = r === 90 || r === 270;
   const dwMM = (side ? h : w) / MM, dhMM = (side ? w : h) / MM;   // 見た目の大きさ(mm)
-  const fitS = Math.min((B5.w - 2 * FIT_MARGIN) / dwMM, (B5.h - 2 * FIT_MARGIN) / dhMM);
+  const fitS = Math.min((B.w - 2 * FIT_MARGIN) / dwMM, (B.h - 2 * FIT_MARGIN) / dhMM);
   let s = 1;
   if (opt.size === "fit") s = fitS;
   else if (opt.size === "custom") s = clampPct(opt.percent) / 100;
@@ -65,11 +82,11 @@ function layout(w, h, own, opt) {
   let left = 0, top = 0;
   if (opt.pos === "free") { left = opt.dx; top = opt.dy; }
   else if (opt.pos === "center" || opt.size === "fit") {
-    left = Math.max(0, (B5.w - DW) / 2);
-    top = Math.max(0, (B5.h - DH) / 2);
+    left = Math.max(0, (B.w - DW) / 2);
+    top = Math.max(0, (B.h - DH) / 2);
   }
   return { r, s, fitS, dwMM, dhMM, DW, DH, left, top,
-    over: left < -0.5 || top < -0.5 || left + DW > B5.w + 0.5 || top + DH > B5.h + 0.5 };
+    over: left < -0.5 || top < -0.5 || left + DW > B.w + 0.5 || top + DH > B.h + 0.5 };
 }
 const clampPct = (v) => Math.max(PCT_MIN, Math.min(PCT_MAX, Math.round(Number(v) || 100)));
 
@@ -140,8 +157,10 @@ function seg(name, options, value) {
   return g;
 }
 const press = (g, v) => g.querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", String(x.dataset.v === v)));
+const field = (label, ...kids) => { const f = el("div", "field"); const l = el("div", "flabel"); l.textContent = label; f.append(l, ...kids); return f; };
+const cm = (mm) => (Math.round(mm) / 10).toFixed(1);
 
-const VIEW_PAD = 14;   // プレビューでA4の外側に見せる余白(mm)。はみ出た部分も見えるように
+const VIEW_PAD = 12;   // プレビューで紙の外側に見せる余白(mm)。はみ出た部分と寸法を見せる
 
 async function handle(files) {
   for (const f of files) {
@@ -163,41 +182,52 @@ async function handle(files) {
 
     const item = { bytes: await f.arrayBuffer(), url: null, doc: null, bmp: null };
     live.add(item);
-    const opt = { size: "actual", percent: 100, rotate: 0, pos: "topleft", dx: 0, dy: 0, frame: true };
+    const opt = { orient: "port", size: "actual", percent: 100, rotate: 0, pos: "topleft", dx: 0, dy: 0, frame: true };
+    let view = "b5";           // プレビュー："b5"＝切ったあとのB5  "a4"＝印刷するA4の紙全体
+    let touchedOrient = false;
 
-    // 設定
-    const set = el("div", "set");
-    const rowSize = el("div", "field", '<div class="flabel">大きさ</div>');
-    const segSize = seg("size", [["actual", "原寸"], ["fit", "B5に合わせる"], ["custom", "自由に"]], opt.size);
-    const pct = el("div", "pct",
-      `<input type="range" min="${PCT_MIN}" max="${PCT_MAX}" step="1" value="100" aria-label="倍率（スライダー）">` +
-      `<input type="number" min="${PCT_MIN}" max="${PCT_MAX}" step="1" value="100" inputmode="numeric" aria-label="倍率"><span>%</span>`);
-    const [range, num] = pct.querySelectorAll("input");
-    rowSize.append(segSize, pct);
-    const rowRot = el("div", "field", '<div class="flabel">向き</div>');
-    rowRot.append(seg("rotate", [["0", "そのまま"], ["90", "90°回す"]], "0"));
-    const rowPos = el("div", "field", '<div class="flabel">置く場所（プレビューをドラッグしても動かせます）</div>');
-    const segPos = seg("pos", [["topleft", "B5の左上"], ["center", "B5の真ん中"]], opt.pos);
-    rowPos.append(segPos);
-    const rowFrame = el("label", "check", '<input type="checkbox" checked><span>B5の枠線を印刷する（切る目安）</span>');
-    set.append(rowSize, rowRot, rowPos, rowFrame);
-
-    // プレビュー（実物）
-    const pv = el("div", "pv");
+    // ---- 左：プレビュー ----
+    const work = el("div", "work");
+    const pvcol = el("div", "pvcol");
+    const segView = seg("view", [["b5", "仕上がり（B5）"], ["a4", "印刷する紙（A4）"]], view);
+    segView.classList.add("small");
     const stage = el("div", "stage");
     const cv = document.createElement("canvas");
     cv.tabIndex = 0;
     cv.setAttribute("role", "img");
     cv.setAttribute("aria-label", "印刷プレビュー。ドラッグで移動、ピンチ・ホイールで拡大縮小、矢印キーで移動、＋−キーで拡大縮小");
     stage.append(cv);
-    const hint = el("div", "hint", "ドラッグで移動・2本指（パソコンはホイール）で拡大縮小");
-    const nav = el("div", "pnav");
-    nav.hidden = true;
-    const pvTxt = el("div", "pvtxt");
-    pv.append(stage, hint, nav, pvTxt);
+    const hint = el("div", "hint", "書類をドラッグで移動・2本指（パソコンはホイール）で拡大縮小");
+    const legend = el("div", "legend");
+    const nav = el("div", "pnav"); nav.hidden = true;
+    pvcol.append(segView, stage, hint, legend, nav);
+
+    // ---- 右：設定 ----
+    const ctl = el("div", "ctl");
+    const segOrient = seg("orient", [["port", "縦"], ["land", "横"]], opt.orient);
+    const segSize = seg("size", [["actual", "原寸（そのまま）"], ["fit", "B5いっぱい"], ["custom", "倍率を指定"]], opt.size);
+    const pct = el("div", "pct",
+      `<input type="range" min="${PCT_MIN}" max="${PCT_MAX}" step="1" value="100" aria-label="倍率（スライダー）">` +
+      `<input type="number" min="${PCT_MIN}" max="${PCT_MAX}" step="1" value="100" inputmode="numeric" aria-label="倍率"><span>%</span>`);
+    const [range, num] = pct.querySelectorAll("input");
+    const segRot = seg("rotate", [["0", "そのまま"], ["90", "90°回す"]], "0");
+    const segPos = seg("pos", [["topleft", "左上"], ["center", "真ん中"]], opt.pos);
+    const frameBox = el("label", "check",
+      '<input type="checkbox" checked><span><b>切り取り線を印刷する</b><br>' +
+      '<small>B5の大きさの細い灰色の線が紙に印刷されます。線に沿ってハサミで切れば、ちょうどB5になります。</small></span>');
+    const set = el("div", "set");
+    set.append(
+      field("B5ノートに貼る向き", segOrient),
+      field("書類の大きさ", segSize, pct),
+      field("書類の向き", segRot),
+      field("書類の位置（プレビューでドラッグしても動かせます）", segPos),
+      frameBox);
+    const sum = el("div", "sum");
     const warn = el("div", "err"); warn.hidden = true;
     const btns = el("div", "row");
-    box.append(set, pv, warn, btns);
+    ctl.append(set, sum, warn, btns);
+    work.append(pvcol, ctl);
+    box.append(work);
 
     let sizes = null;          // 各ページの大きさ
     let pg = 0;                // プレビュー中のページ
@@ -205,61 +235,82 @@ async function handle(files) {
     const curLayout = () => (sizes ? layout(sizes[pg].w, sizes[pg].h, sizes[pg].own, opt) : null);
 
     // ---- 描画 ----
-    let k = 1;                 // 1mmあたりの画面上のpx（CSS px）
+    let k = 1, vx = 0, vy = 0;        // 1mmあたりの画面上のpx・表示範囲の左上(mm)
     const draw = () => {
       if (!L) return;
-      const cssW = stage.clientWidth;
-      if (!cssW) return;
-      const VW = A4.w + VIEW_PAD * 2, VH = A4.h + VIEW_PAD * 2;
-      k = cssW / VW;
-      const cssH = VH * k;
+      const avail = pvcol.clientWidth;
+      if (!avail) return;
+      const { A, B } = sheet(opt.orient);
+      const P = view === "b5" ? B : A;
+      const V = { x: -VIEW_PAD, y: -VIEW_PAD, w: P.w + VIEW_PAD * 2, h: P.h + VIEW_PAD * 2 };
+      const wide = matchMedia("(min-width: 860px)").matches;
+      const maxH = window.innerHeight * (wide ? 0.8 : 0.62);
+      const cssW = Math.floor(Math.min(avail, maxH * V.w / V.h));
+      k = cssW / V.w; vx = V.x; vy = V.y;
+      const cssH = V.h * k;
       const dpr = Math.min(3, window.devicePixelRatio || 1);
       if (cv.width !== Math.round(cssW * dpr) || cv.height !== Math.round(cssH * dpr)) {
         cv.width = Math.round(cssW * dpr); cv.height = Math.round(cssH * dpr);
-        cv.style.height = cssH + "px";
       }
+      cv.style.width = cssW + "px"; cv.style.height = cssH + "px";
       const c = cv.getContext("2d");
-      c.setTransform(dpr * k, 0, 0, dpr * k, dpr * k * VIEW_PAD, dpr * k * VIEW_PAD);   // 単位をmmに
-      c.clearRect(-VIEW_PAD, -VIEW_PAD, VW, VH);
-      c.fillStyle = "#dfe4ea"; c.fillRect(-VIEW_PAD, -VIEW_PAD, VW, VH);       // 紙の外
-      c.fillStyle = "#f6dcd9"; c.fillRect(0, 0, A4.w, A4.h);                    // A4（切り落とす部分）
-      c.fillStyle = "#fff"; c.fillRect(0, 0, B5.w, B5.h);                       // B5
+      c.setTransform(dpr * k, 0, 0, dpr * k, -V.x * dpr * k, -V.y * dpr * k);   // 単位をmmに
+      const px = 1 / k;                                                         // 画面の1px(mm)
 
-      // 書類（紙の外にはみ出た部分は薄く表示）
+      c.fillStyle = "#cbd2db"; c.fillRect(V.x, V.y, V.w, V.h);                // 紙の外
+      c.fillStyle = "#fff"; c.fillRect(0, 0, P.w, P.h);                         // 紙
+
       const drawDoc = () => {
         if (item.bmp && item.bmp.pg === pg && item.bmp.r === L.r) c.drawImage(item.bmp.cv, L.left, L.top, L.DW, L.DH);
         else { c.fillStyle = "#cfe0f3"; c.fillRect(L.left, L.top, L.DW, L.DH); }
       };
-      c.save(); c.globalAlpha = 0.35; drawDoc(); c.restore();
-      c.save(); c.beginPath(); c.rect(0, 0, A4.w, A4.h); c.clip(); drawDoc(); c.restore();
-      c.strokeStyle = "#2c5282"; c.lineWidth = 0.5; c.setLineDash([]);
-      c.strokeRect(L.left, L.top, L.DW, L.DH);
+      c.save(); c.globalAlpha = 0.3; drawDoc(); c.restore();                  // 紙の外にはみ出た部分は薄く
+      c.save(); c.beginPath(); c.rect(0, 0, P.w, P.h); c.clip(); drawDoc(); c.restore();
+      c.strokeStyle = "#2c5282"; c.lineWidth = 1.5 * px; c.setLineDash([4 * px, 3 * px]);
+      c.strokeRect(L.left, L.top, L.DW, L.DH);                                  // 書類の外枠（画面だけ）
+      c.setLineDash([]);
 
-      // 切る部分を斜線で（B5の外・A4の中）
-      c.save();
-      c.beginPath(); c.rect(0, 0, A4.w, A4.h); c.rect(B5.w, 0, -B5.w, B5.h); c.clip("evenodd");
-      c.fillStyle = "rgba(179,38,30,.10)"; c.fillRect(0, 0, A4.w, A4.h);
-      c.restore();
+      if (view === "a4") {
+        // 切り落とす部分に斜線（画面だけ。印刷はされない）
+        c.save();
+        c.beginPath(); c.rect(B.w, 0, A.w - B.w, A.h); c.rect(0, B.h, B.w, A.h - B.h); c.clip();
+        c.fillStyle = "rgba(179,38,30,.08)"; c.fillRect(0, 0, A.w, A.h);
+        c.strokeStyle = "rgba(179,38,30,.45)"; c.lineWidth = 1 * px;
+        c.beginPath();
+        for (let d = -A.h; d < A.w; d += 6) { c.moveTo(d, A.h); c.lineTo(d + A.h, 0); }
+        c.stroke();
+        c.restore();
+        c.fillStyle = "#b3261e"; c.font = "700 6.5px sans-serif"; c.textAlign = "center"; c.textBaseline = "middle";
+        const rw = A.w - B.w, bh = A.h - B.h;
+        c.fillText(`切り落とす（${cm(bh)}cm）`, B.w / 2, B.h + bh / 2);
+        c.save(); c.translate(B.w + rw / 2, B.h / 2); c.rotate(Math.PI / 2);
+        c.fillText(`切り落とす（${cm(rw)}cm）`, 0, 0); c.restore();
+      }
 
-      c.strokeStyle = "#1f3a5f"; c.lineWidth = 0.7; c.setLineDash([3, 2]);
-      c.strokeRect(0, 0, B5.w, B5.h);
-      c.setLineDash([]); c.strokeStyle = "#b3261e"; c.lineWidth = 0.4;
-      c.strokeRect(0, 0, A4.w, A4.h);
-      c.font = "700 5px sans-serif"; c.textAlign = "right";
-      c.fillStyle = "#1f3a5f"; c.fillText("B5", B5.w - 2, B5.h - 2);
-      c.fillStyle = "#b3261e"; c.fillText("A4", A4.w - 2, A4.h - 2);
+      // 切り取り線（印刷される灰色の線）
+      if (opt.frame) {
+        c.strokeStyle = "#8c8c8c"; c.lineWidth = Math.max(0.14, 1.2 * px);
+        c.strokeRect(0, 0, B.w, B.h);
+      }
+
+      // 寸法（紙の外側に）
+      c.fillStyle = "#33404f"; c.font = "700 5.5px sans-serif"; c.textAlign = "center"; c.textBaseline = "middle";
+      const nm = view === "b5" ? "B5" : "A4";
+      c.fillText(`${nm} ${P.w}mm`, P.w / 2, -VIEW_PAD / 2);
+      c.save(); c.translate(-VIEW_PAD / 2, P.h / 2); c.rotate(-Math.PI / 2);
+      c.fillText(`${P.h}mm`, 0, 0); c.restore();
 
       needRender(dpr);
     };
 
     // ---- pdf.jsでページを画像にする（プレビュー専用。保存するPDFは画像にしない） ----
-    let rendering = false, again = false;
+    let rendering = false;
     const needRender = (dpr) => {
       if (!L) return;
       const want = Math.min(2400, Math.max(400, L.DW * k * dpr));
       const b = item.bmp;
       if (b && b.pg === pg && b.r === L.r && (b.cv.width >= want * 0.8 || b.cv.width >= 2400)) return;
-      if (rendering) { again = true; return; }
+      if (rendering) return;
       rendering = true;
       (async () => {
         try {
@@ -284,20 +335,26 @@ async function handle(files) {
           hint.textContent = "このPDFは中身のプレビューを表示できません（保存するPDFには影響ありません）";
         } finally {
           rendering = false;
-          if (item.bytes) { if (again) { again = false; } draw(); }
+          if (item.bytes) draw();
         }
       })();
     };
-    new ResizeObserver(() => draw()).observe(stage);
+    new ResizeObserver(() => draw()).observe(pvcol);
+    window.addEventListener("resize", () => draw());
 
     // ---- 数字・図を即座に更新 ----
     const show = () => {
       L = curLayout();
       if (!L) return;
-      pvTxt.innerHTML = `<div><div class="lbl">印刷すると</div>
-        <div class="big">${Math.round(L.DW)}×${Math.round(L.DH)}mm（${Math.round(L.s * 100)}%）</div></div>
-        <div><div class="lbl">B5にするには</div>
-        <div class="big">右 2.8cm・下 4.0cm を切る</div></div>`;
+      const { A, B } = sheet(opt.orient);
+      const rw = A.w - B.w, bh = A.h - B.h;
+      sum.innerHTML = `<div class="lbl">できあがり</div>
+        <div class="big">B5（${B.w}×${B.h}mm）の紙に、書類が ${Math.round(L.DW)}×${Math.round(L.DH)}mm（${Math.round(L.s * 100)}%）で入ります</div>
+        <div class="lbl" style="margin-top:8px">印刷したあと</div>
+        <div class="big">A4の紙の 右を${cm(rw)}cm・下を${cm(bh)}cm 切るとB5になります${opt.frame ? "（灰色の線に沿って）" : ""}</div>`;
+      legend.innerHTML = view === "b5"
+        ? "切ったあとのB5の紙です。白い部分がノートに貼る紙、外の灰色に出た書類は切り落とされます。"
+        : `印刷するA4の紙全体です。赤い斜線は切り落とす部分です（斜線は印刷されません）。${opt.frame ? "灰色の線が切り取り線として印刷されます。" : ""}`;
       if (opt.size !== "custom") { range.value = num.value = Math.round(L.s * 100); }
       press(segPos, opt.pos);
       segPos.style.opacity = opt.size === "fit" && opt.pos !== "free" ? ".45" : "";
@@ -313,7 +370,14 @@ async function handle(files) {
         sizes = r.sizes;
         if (pg >= sizes.length) pg = 0;
         const i0 = r.info[0];
-        meta.textContent = `元の大きさ ${Math.round(i0.dwMM)}×${Math.round(i0.dhMM)}mm・${r.pages}ページ`;
+        // 最初だけ：横長の書類なら「横」にしておく
+        if (!touchedOrient) {
+          touchedOrient = true;
+          if (i0.dwMM > i0.dhMM * 1.05) { opt.orient = "land"; press(segOrient, "land"); r = null; return update(); }
+        }
+        const pn = paperName(i0.dwMM, i0.dhMM);
+        meta.textContent = `元の大きさ ${Math.round(i0.dwMM)}×${Math.round(i0.dhMM)}mm` +
+          (pn ? `（${pn}・${i0.dwMM > i0.dhMM ? "横" : "縦"}）` : "") + `・${r.pages}ページ`;
         nav.hidden = r.pages < 2;
         navTxt.textContent = `${pg + 1} / ${r.pages}ページ`;
         show();
@@ -329,7 +393,7 @@ async function handle(files) {
         r = null;
 
         btns.replaceChildren();
-        const a = el("a", "btn primary", ICON.save + "<span>保存する</span>");
+        const a = el("a", "btn primary", ICON.save + "<span>A4の印刷用PDFを保存</span>");
         a.href = item.url; a.download = outName;
         btns.append(a);
         const outFile = new File([blob], outName, { type: "application/pdf" });
@@ -361,6 +425,12 @@ async function handle(files) {
     prev.addEventListener("click", () => go(-1));
     next.addEventListener("click", () => go(1));
 
+    segView.addEventListener("click", (e) => {
+      const b = e.target.closest("button");
+      if (!b) return;
+      view = b.dataset.v; press(segView, view); show();
+    });
+
     // ---- 設定ボタン ----
     set.addEventListener("click", (e) => {
       const b = e.target.closest(".seg button");
@@ -369,6 +439,7 @@ async function handle(files) {
       press(g, b.dataset.v);
       const key = g.dataset.name, v = b.dataset.v;
       opt[key] = key === "rotate" ? Number(v) : v;
+      if (key === "orient") { touchedOrient = true; if (opt.pos === "free") opt.pos = "topleft"; }
       if (key === "size" && v === "custom") opt.percent = Number(range.value);
       show();
       update();
@@ -378,13 +449,11 @@ async function handle(files) {
     const setPct = (v, fx, fy) => {
       v = clampPct(v);
       const before = curLayout();
+      opt.size = "custom"; opt.percent = v;
       if (fx !== undefined && before) {
         const u = (fx - before.left) / before.DW, w = (fy - before.top) / before.DH;
-        opt.size = "custom"; opt.percent = v;
         const a = curLayout();
         opt.pos = "free"; opt.dx = fx - u * a.DW; opt.dy = fy - w * a.DH;
-      } else {
-        opt.size = "custom"; opt.percent = v;
       }
       range.value = num.value = v;
       press(segSize, "custom");
@@ -392,7 +461,7 @@ async function handle(files) {
     };
     range.addEventListener("input", () => { setPct(range.value); later(); });
     num.addEventListener("input", () => { if (num.value) { setPct(num.value); later(); } });
-    rowFrame.querySelector("input").addEventListener("change", (e) => { opt.frame = e.target.checked; update(); });
+    frameBox.querySelector("input").addEventListener("change", (e) => { opt.frame = e.target.checked; show(); update(); });
 
     // 動かす。B5の端・真ん中の近くでは吸い付く
     const SNAP = 2;
@@ -402,9 +471,10 @@ async function handle(files) {
     };
     const moveTo = (left, top) => {
       const cur = curLayout();
+      const { B } = sheet(opt.orient);
       opt.pos = "free";
-      opt.dx = snap(left, cur.DW, B5.w);
-      opt.dy = snap(top, cur.DH, B5.h);
+      opt.dx = snap(left, cur.DW, B.w);
+      opt.dy = snap(top, cur.DH, B.h);
       show();
     };
 
@@ -413,7 +483,7 @@ async function handle(files) {
     let g0 = null;     // 操作を始めたときの状態
     const toMM = (e) => {
       const rc = cv.getBoundingClientRect();
-      return { x: (e.clientX - rc.left) / k - VIEW_PAD, y: (e.clientY - rc.top) / k - VIEW_PAD };
+      return { x: (e.clientX - rc.left) / k + vx, y: (e.clientY - rc.top) / k + vy };
     };
     const begin = () => {
       const cur = curLayout();

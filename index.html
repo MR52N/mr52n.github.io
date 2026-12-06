@@ -80,15 +80,31 @@ main { max-width:560px; margin:0 auto; padding:18px 16px calc(32px + env(safe-ar
 .pct input[type=number] { width:76px; min-height:40px; border:1px solid var(--line); border-radius:10px; padding:0 8px; font:inherit; font-size:16px; background:var(--card); color:var(--text); text-align:right; }
 .check { display:flex; align-items:center; gap:8px; font-size:14px; cursor:pointer; }
 .check input { width:20px; height:20px; accent-color:var(--navy-2); }
-.pv { margin-top:14px; background:var(--tint); border-radius:12px; padding:10px; }
-.stage { width:100%; max-width:calc(62vh * 238 / 325); margin:0 auto; border-radius:8px; overflow:hidden; cursor:grab; touch-action:none; user-select:none; -webkit-user-select:none; }
+.work { margin-top:14px; display:grid; gap:16px; }
+.pvcol { background:var(--tint); border-radius:12px; padding:10px; display:grid; gap:8px; justify-items:center; }
+.pvcol .seg { width:100%; }
+.seg.small button { font-size:13px; min-height:36px; }
+.stage { border-radius:6px; overflow:hidden; cursor:grab; touch-action:none; user-select:none; -webkit-user-select:none; line-height:0; }
 .stage.grab { cursor:grabbing; }
-.stage canvas { display:block; width:100%; outline:none; }
+.stage canvas { display:block; outline:none; }
 .stage canvas:focus-visible { outline:3px solid var(--navy-2); outline-offset:-3px; }
-.hint { font-size:12px; color:var(--sub); text-align:center; margin-top:6px; }
+.hint { font-size:12px; color:var(--sub); text-align:center; }
+.legend { font-size:12px; color:var(--text); line-height:1.6; width:100%; }
 .pnav { display:flex; align-items:center; justify-content:center; gap:4px; font-size:13px; }
 .pnav .btn { width:auto; min-height:36px; padding:6px 14px; }
-.pvtxt { display:flex; flex-wrap:wrap; gap:6px 20px; justify-content:center; margin-top:8px; text-align:center; }
+.check small { color:var(--sub); font-size:12px; }
+.check { align-items:flex-start; }
+.check input { margin-top:2px; flex:none; }
+.sum { margin-top:14px; background:var(--tint); border-radius:12px; padding:12px; }
+.sum .lbl { font-size:12px; color:var(--sub); }
+.sum .big { font-size:14px; font-weight:700; color:var(--navy-2); line-height:1.6; }
+/* パソコン・iPadの横長画面：左にプレビュー、右に設定 */
+@media (min-width: 860px) {
+  main { max-width:1180px; }
+  .work { grid-template-columns:minmax(0, 1.25fr) minmax(320px, 1fr); align-items:start; gap:22px; }
+  .pvcol { position:sticky; top:12px; }
+  .steps, #drop, .note { max-width:none; }
+}
 .pvtxt .lbl { font-size:12px; color:var(--sub); }
 .pvtxt .big { font-size:15px; font-weight:700; color:var(--navy-2); line-height:1.5; }
 .res .err { color:var(--err); font-size:13px; margin-top:8px; }
@@ -116,7 +132,7 @@ main { max-width:560px; margin:0 auto; padding:18px 16px calc(32px + env(safe-ar
     <li><b>1</b>PDFを選ぶ</li>
     <li><b>2</b>大きさ・向きを決める</li>
     <li><b>3</b>A4・100%で印刷</li>
-    <li><b>4</b>B5の枠で切る</li>
+    <li><b>4</b>灰色の線で切る</li>
   </ol>
 
   <button id="drop" type="button" aria-label="PDFを選ぶ">
@@ -133,7 +149,7 @@ main { max-width:560px; margin:0 auto; padding:18px 16px calc(32px + env(safe-ar
   <div class="note">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
     <span>PDFはこの端末の中だけで変換され、どこにも送信・保存されません。画面を閉じると、変換したデータも消えます。<br>
-    印刷は「用紙A4・倍率100%（実際のサイズ）」で。「用紙に合わせる」だと少し縮むことがあります。</span>
+    印刷は「用紙A4・倍率100%（実際のサイズ）」で。「用紙に合わせる」だと少し縮むことがあります。横向きのPDFは、印刷の向きも「横」にしてください。</span>
   </div>
 </main>
 <script src="pdf-lib.min.js"></script>
