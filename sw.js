@@ -1,13 +1,15 @@
 // 一度開いたら電波がなくても動くように、アプリ自身のファイルだけを端末に保存する。
 // PDF（ユーザーのファイル）は絶対に保存しない。
 // 更新したら番号を上げる（上げないと、使う人の端末に古い版が残る）
-const CACHE = "b5toa4-v3";
+const CACHE = "b5toa4-v4";
 const FILES = ["./", "index.html", "app.js", "pdf-lib.min.js", "manifest.webmanifest",
   "icon-180.png", "icon-192.png", "icon-512.png"];
 const ALLOWED = new Set(FILES.map((f) => new URL(f, self.registration.scope).href));
 
 self.addEventListener("install", (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)));
+  // ブラウザの一時保存を使わず、必ず最新のファイルを取りに行く
+  e.waitUntil(caches.open(CACHE).then((c) =>
+    c.addAll(FILES.map((f) => new Request(f, { cache: "reload" })))));
   self.skipWaiting();
 });
 
