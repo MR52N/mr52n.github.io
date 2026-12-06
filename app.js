@@ -180,7 +180,22 @@ async function handle(files) {
       continue;
     }
 
-    const item = { bytes: await f.arrayBuffer(), url: null, doc: null, bmp: null };
+    // 保護（暗号化）されたPDFは、この端末の中で保護を外してから使う
+    let bytes = await f.arrayBuffer(), locked = false;
+    try {
+      const u = await PDFDecrypt.unlock(bytes);
+      bytes = u.bytes; locked = u.encrypted;
+    } catch (e) {
+      if (e.message === "NEED_PASSWORD" || e.message === "UNSUPPORTED") {
+        status.className = "err";
+        status.textContent = e.message === "NEED_PASSWORD"
+          ? "このPDFは開くのにパスワードが必要なため、変換できません。"
+          : "このPDFは特殊な方法で保護されているため、変換できません。";
+        continue;
+      }
+      // それ以外は保護なしとして、そのまま進める
+    }
+    const item = { bytes, url: null, doc: null, bmp: null, locked };
     live.add(item);
     const opt = { orient: "port", size: "actual", percent: 100, rotate: 0, pos: "topleft", dx: 0, dy: 0, frame: true };
     let view = "b5";           // プレビュー："b5"＝切ったあとのB5  "a4"＝印刷するA4の紙全体
@@ -377,7 +392,8 @@ async function handle(files) {
         }
         const pn = paperName(i0.dwMM, i0.dhMM);
         meta.textContent = `元の大きさ ${Math.round(i0.dwMM)}×${Math.round(i0.dhMM)}mm` +
-          (pn ? `（${pn}・${i0.dwMM > i0.dhMM ? "横" : "縦"}）` : "") + `・${r.pages}ページ`;
+          (pn ? `（${pn}・${i0.dwMM > i0.dhMM ? "横" : "縦"}）` : "") + `・${r.pages}ページ` +
+          (item.locked ? "・保護付きPDF" : "");
         nav.hidden = r.pages < 2;
         navTxt.textContent = `${pg + 1} / ${r.pages}ページ`;
         show();
