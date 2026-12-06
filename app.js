@@ -160,6 +160,29 @@ const press = (g, v) => g.querySelectorAll("button").forEach((x) => x.setAttribu
 const field = (label, ...kids) => { const f = el("div", "field"); const l = el("div", "flabel"); l.textContent = label; f.append(l, ...kids); return f; };
 const cm = (mm) => (Math.round(mm) / 10).toFixed(1);
 
+// 「よく使う設定」：大きさ・位置などの設定だけを名前を付けてこの端末に保存する。
+// PDFそのもの・ファイル名は保存しない。
+const PRESET_KEY = "b5toa4-presets";
+const loadPresets = () => {
+  try { const a = JSON.parse(localStorage.getItem(PRESET_KEY) || "[]"); return Array.isArray(a) ? a.filter((p) => p && typeof p.name === "string" && p.opt) : []; }
+  catch { return []; }
+};
+const savePresets = (a) => { try { localStorage.setItem(PRESET_KEY, JSON.stringify(a)); return true; } catch { return false; } };
+// 保存されていた値をそのまま信じず、決まった値だけを取り出す
+const cleanOpt = (o) => {
+  const n = (v, d) => (Number.isFinite(Number(v)) ? Number(v) : d);
+  return {
+    orient: o.orient === "land" ? "land" : "port",
+    size: ["actual", "fit", "custom"].includes(o.size) ? o.size : "actual",
+    percent: clampPct(n(o.percent, 100)),
+    rotate: Number(o.rotate) === 90 ? 90 : 0,
+    pos: ["topleft", "center", "free"].includes(o.pos) ? o.pos : "topleft",
+    dx: Math.max(-300, Math.min(300, n(o.dx, 0))),
+    dy: Math.max(-300, Math.min(300, n(o.dy, 0))),
+    frame: o.frame !== false,
+  };
+};
+
 // 開くのにパスワードが必要なPDF：その場でパスワードを聞く。
 // パスワードはこの画面の中で使うだけで、どこにも保存・送信しない。
 // 戻り値：保護を外したPDF（やめたときは null）
@@ -270,8 +293,15 @@ async function handle(files) {
     const frameBox = el("label", "check",
       '<input type="checkbox" checked><span><b>切り取り線を印刷する</b><br>' +
       '<small>B5の大きさの細い灰色の線が紙に印刷されます。線に沿ってハサミで切れば、ちょうどB5になります。</small></span>');
+    const pre = el("div", "preset",
+      '<div class="pwrow"><select aria-label="保存した設定"></select>' +
+      '<button type="button" class="btn ghost" data-a="del" hidden>削除</button></div>' +
+      '<div class="pwrow"><input type="text" maxlength="40" placeholder="名前（例：A社の給与明細）" aria-label="設定の名前">' +
+      '<button type="button" class="btn secondary" data-a="save">今の設定を保存</button></div>' +
+      '<small class="pmsg">倍率・位置・向きなどの設定だけを保存します（PDFは保存しません）。</small>');
     const set = el("div", "set");
     set.append(
+      field("よく使う設定（会社・授業ごとに保存できます）", pre),
       field("B5ノートに貼る向き", segOrient),
       field("書類の大きさ", segSize, pct),
       field("書類の向き", segRot),
@@ -518,6 +548,60 @@ async function handle(files) {
     range.addEventListener("input", () => { setPct(range.value); later(); });
     num.addEventListener("input", () => { if (num.value) { setPct(num.value); later(); } });
     frameBox.querySelector("input").addEventListener("change", (e) => { opt.frame = e.target.checked; show(); update(); });
+
+    // ---- よく使う設定 ----
+    const pSel = pre.querySelector("select"), pName = pre.querySelector("input");
+    const pDel = pre.querySelector('[data-a="del"]'), pSave = pre.querySelector('[data-a="save"]');
+    const pMsg = pre.querySelector(".pmsg");
+    let delArmed = false;
+    const fillPresets = (pick) => {
+      const keep = pick !== undefined ? pick : pSel.value;
+      pSel.replaceChildren(new Option(loadPresets().length ? "保存した設定から選ぶ" : "（まだ保存した設定はありません）", ""));
+      for (const p of loadPresets()) pSel.append(new Option(p.name, p.name));
+      pSel.value = loadPresets().some((p) => p.name === keep) ? keep : "";
+      pDel.hidden = !pSel.value; pDel.textContent = "削除"; delArmed = false;
+    };
+    const applyOpt = (o) => {
+      Object.assign(opt, cleanOpt(o));
+      touchedOrient = true;
+      press(segOrient, opt.orient); press(segSize, opt.size); press(segRot, String(opt.rotate));
+      frameBox.querySelector("input").checked = opt.frame;
+      range.value = num.value = opt.percent;
+      show(); update();
+    };
+    fillPresets("");
+    // 別の書類の欄で保存した設定も出るように、開くたびに読み直す
+    pSel.addEventListener("pointerdown", () => fillPresets());
+    pSel.addEventListener("focus", () => fillPresets());
+    pSel.addEventListener("change", () => {
+      const p = loadPresets().find((x) => x.name === pSel.value);
+      pDel.hidden = !p; pDel.textContent = "削除"; delArmed = false;
+      if (!p) return;
+      pName.value = p.name;
+      applyOpt(p.opt);
+      pMsg.textContent = `「${p.name}」の設定にしました。`;
+    });
+    const doSave = () => {
+      const name = pName.value.trim();
+      if (!name) { pMsg.textContent = "名前を入れてください（例：A社の給与明細）。"; pName.focus(); return; }
+      const list = loadPresets();
+      const i = list.findIndex((x) => x.name === name);
+      const entry = { name, opt: cleanOpt(opt) };
+      if (i >= 0) list[i] = entry; else list.push(entry);
+      if (!savePresets(list)) { pMsg.textContent = "保存できませんでした（この端末の保存が使えない設定になっています）。"; return; }
+      fillPresets(name);
+      pMsg.textContent = i >= 0 ? `「${name}」を今の設定で上書きしました。` : `「${name}」を保存しました。次からは上の欄で選ぶだけです。`;
+    };
+    pSave.addEventListener("click", doSave);
+    pName.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); doSave(); } });
+    pDel.addEventListener("click", () => {
+      const name = pSel.value;
+      if (!name) return;
+      if (!delArmed) { delArmed = true; pDel.textContent = "本当に削除"; pMsg.textContent = `もう一度押すと「${name}」を削除します。`; return; }
+      savePresets(loadPresets().filter((x) => x.name !== name));
+      fillPresets("");
+      pMsg.textContent = `「${name}」を削除しました。`;
+    });
 
     // 動かす。B5の端・真ん中の近くでは吸い付く
     const SNAP = 2;
