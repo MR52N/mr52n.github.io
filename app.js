@@ -14,10 +14,10 @@ const TOOLS = {
       const src = await PDFDocument.load(bytes, { ignoreEncryption: true });
       const out = await PDFDocument.create();
       const pages = src.getPages();
-      const embedded = await out.embedPages(pages);
       const sizes = [];
       const tooBig = [];
-      pages.forEach((p, i) => {
+      for (let i = 0; i < pages.length; i++) {
+        const p = pages[i];
         const { width: w, height: h } = p.getSize();
         const angle = ((p.getRotation().angle % 360) + 360) % 360;
         const page = out.addPage([A4.w, A4.h]);
@@ -26,11 +26,12 @@ const TOOLS = {
         else if (angle === 180) opt = { x: w, y: A4.h, rotate: degrees(180) };
         else if (angle === 270) opt = { x: h, y: A4.h - w, rotate: degrees(90) };
         else opt = { x: 0, y: A4.h - h };
-        page.drawPage(embedded[i], opt);
+        // 白紙のページ（中身なし）は、そのまま白紙のA4にする
+        if (p.node.Contents()) page.drawPage(await out.embedPage(p), opt);
         const shown = angle === 90 || angle === 270 ? { w: h, h: w } : { w, h };
         sizes.push(shown);
         if (shown.w > A4.w + 1 || shown.h > A4.h + 1) tooBig.push(i + 1);
-      });
+      }
       const pdf = await out.save();
       const first = sizes[0];
       return {
