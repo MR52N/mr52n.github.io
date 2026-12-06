@@ -105,6 +105,12 @@ main { max-width:560px; margin:0 auto; padding:18px 16px calc(32px + env(safe-ar
   .pvcol { position:sticky; top:12px; }
   .steps, #drop, .note { max-width:none; }
 }
+.install { display:flex; align-items:center; gap:12px; margin-top:12px; background:var(--card); border:1px solid var(--line); border-radius:14px; padding:12px 14px; font-size:14px; }
+.install small { color:var(--sub); font-size:12px; }
+.install .btn { width:auto; flex:none; margin-left:auto; padding:10px 20px; }
+.install.help { display:block; }
+.install.help[hidden] { display:none !important; }
+.install ol { margin:6px 0 0; padding-left:1.4em; line-height:1.8; }
 .pvtxt .lbl { font-size:12px; color:var(--sub); }
 .pvtxt .big { font-size:15px; font-weight:700; color:var(--navy-2); line-height:1.5; }
 .res .err { color:var(--err); font-size:13px; margin-top:8px; }
@@ -142,6 +148,19 @@ main { max-width:560px; margin:0 auto; padding:18px 16px calc(32px + env(safe-ar
     <span class="pill">ファイルを選択</span>
   </button>
   <input id="file" type="file" accept="application/pdf,.pdf" multiple hidden>
+
+  <div id="install" class="install" hidden>
+    <div><b>アプリとして入れる</b><br><small id="installMsg">ホーム画面やデスクトップから開けて、ネットがなくても使えます。</small></div>
+    <button class="btn secondary" id="installBtn" type="button">入れる</button>
+  </div>
+  <div id="iosHelp" class="install help" hidden>
+    <b>iPhone・iPadでアプリとして入れる方法（Safari）</b>
+    <ol>
+      <li>画面の下（iPadは右上）の <b>共有ボタン</b>（四角から上向き矢印が出たマーク）を押す</li>
+      <li>メニューを下にずらして <b>「ホーム画面に追加」</b> を押す</li>
+      <li>右上の <b>「追加」</b> を押す → ホーム画面に「B5→A4印刷」のアイコンができます</li>
+    </ol>
+  </div>
 
   <div id="results"></div>
   <button class="btn ghost" id="clear" type="button" hidden>結果をすべて消去</button>

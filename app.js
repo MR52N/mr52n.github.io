@@ -554,6 +554,34 @@ async function handle(files) {
   }
 }
 
+// ---- アプリとして入れる（ホーム画面・デスクトップに追加） ----
+(function () {
+  const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+  if (standalone) return;                                   // もうアプリとして開いている
+  const box = $("install"), btn = $("installBtn"), help = $("iosHelp");
+  const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  let ev = null;
+  if (ios) {
+    // iPhone・iPadは自動で入れる仕組みがないので、手順を見せる
+    box.hidden = false;
+    btn.textContent = "入れ方を見る";
+    btn.addEventListener("click", () => { help.hidden = !help.hidden; });
+    return;
+  }
+  // Chrome・Edge・Android：ボタンで入れられる
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault(); ev = e; box.hidden = false;
+  });
+  btn.addEventListener("click", async () => {
+    if (!ev) return;
+    ev.prompt();
+    await ev.userChoice;
+    ev = null; box.hidden = true;
+  });
+  window.addEventListener("appinstalled", () => { box.hidden = true; });
+})();
+
 if ("serviceWorker" in navigator && location.protocol !== "file:") {
   navigator.serviceWorker.register("sw.js");
 }
