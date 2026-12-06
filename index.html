@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <!-- 外部への送信を禁止：このアプリ自身のファイル以外とは通信しない -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self'; connect-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>B5→A4印刷</title>
@@ -70,9 +70,15 @@ main { max-width:560px; margin:0 auto; padding:18px 16px calc(32px + env(safe-ar
 .pct input[type=number] { width:76px; min-height:40px; border:1px solid var(--line); border-radius:10px; padding:0 8px; font:inherit; font-size:16px; background:var(--card); color:var(--text); text-align:right; }
 .check { display:flex; align-items:center; gap:8px; font-size:14px; cursor:pointer; }
 .check input { width:20px; height:20px; accent-color:var(--navy-2); }
-.pv { display:flex; gap:14px; align-items:center; margin-top:14px; background:var(--tint); border-radius:12px; padding:12px; }
-.fig { width:130px; flex:none; }
-.fig svg { width:100%; display:block; }
+.pv { margin-top:14px; background:var(--tint); border-radius:12px; padding:10px; }
+.stage { width:100%; max-width:calc(62vh * 238 / 325); margin:0 auto; border-radius:8px; overflow:hidden; cursor:grab; touch-action:none; user-select:none; -webkit-user-select:none; }
+.stage.grab { cursor:grabbing; }
+.stage canvas { display:block; width:100%; outline:none; }
+.stage canvas:focus-visible { outline:3px solid var(--navy-2); outline-offset:-3px; }
+.hint { font-size:12px; color:var(--sub); text-align:center; margin-top:6px; }
+.pnav { display:flex; align-items:center; justify-content:center; gap:4px; font-size:13px; }
+.pnav .btn { width:auto; min-height:36px; padding:6px 14px; }
+.pvtxt { display:flex; flex-wrap:wrap; gap:6px 20px; justify-content:center; margin-top:8px; text-align:center; }
 .pvtxt .lbl { font-size:12px; color:var(--sub); }
 .pvtxt .big { font-size:15px; font-weight:700; color:var(--navy-2); line-height:1.5; }
 .res .err { color:var(--err); font-size:13px; margin-top:8px; }
