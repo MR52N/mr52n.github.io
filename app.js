@@ -334,12 +334,12 @@ async function handle(files) {
     const pre = el("div", "preset",
       '<div class="pwrow"><select aria-label="保存した設定"></select>' +
       '<button type="button" class="btn ghost" data-a="del" hidden>削除</button></div>' +
-      '<div class="pwrow"><input type="text" maxlength="40" placeholder="名前（例：A社の給与明細）" aria-label="設定の名前">' +
+      '<div class="pwrow"><input type="text" maxlength="40" placeholder="設定の名前（例：授業ノート用）" aria-label="設定の名前">' +
       '<button type="button" class="btn secondary" data-a="save">今の設定を保存</button></div>' +
-      '<small class="pmsg">倍率・位置・向きなどの設定だけを保存します（PDFは保存しません）。</small>');
+      '<small class="pmsg">保存した設定はこの端末に残り、次に開いたときも選べます。保存されるのは倍率・位置・向きなどの設定だけで、PDFの中身やファイル名は保存しません。</small>');
     const set = el("div", "set");
     set.append(
-      field("よく使う設定（会社・授業ごとに保存できます）", pre),
+      field("よく使う設定", pre),
       field("仕上がりの大きさ（切り取り線の枠）", tgtBox),
       field("仕上がりの向き", segOrient),
       field("書類の大きさ", segSize, pct),
@@ -651,14 +651,14 @@ async function handle(files) {
     });
     const doSave = () => {
       const name = pName.value.trim();
-      if (!name) { pMsg.textContent = "名前を入れてください（例：A社の給与明細）。"; pName.focus(); return; }
+      if (!name) { pMsg.textContent = "設定の名前を入れてください。"; pName.focus(); return; }
       const list = loadPresets();
       const i = list.findIndex((x) => x.name === name);
       const entry = { name, opt: cleanOpt(opt) };
       if (i >= 0) list[i] = entry; else list.push(entry);
       if (!savePresets(list)) { pMsg.textContent = "保存できませんでした（この端末の保存が使えない設定になっています）。"; return; }
       fillPresets(name);
-      pMsg.textContent = i >= 0 ? `「${name}」を今の設定で上書きしました。` : `「${name}」を保存しました。次からは上の欄で選ぶだけです。`;
+      pMsg.textContent = i >= 0 ? `「${name}」を今の設定で上書きしました。` : `「${name}」をこの端末に保存しました。次に開いたときも上の欄で選べます。`;
     };
     pSave.addEventListener("click", doSave);
     pName.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); doSave(); } });
