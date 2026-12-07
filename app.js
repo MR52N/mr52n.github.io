@@ -21,12 +21,51 @@ function target(opt) {
   return { w: t[2], h: t[3], name: t[1] };
 }
 // 縦：A4縦の左上に仕上がり縦  横：A4横の左上に仕上がり横
+// 2ページずつ（nup=2）：仕上がりが縦ならA4横に左右に2つ、横ならA4縦に上下に2つ並べる
+const can2 = (T) => 2 * T.w <= A4P.h + 0.5 && T.h <= A4P.w + 0.5;
 const sheet = (opt) => {
   const T = target(opt);
-  return opt.orient === "land"
-    ? { A: { w: A4P.h, h: A4P.w }, B: { w: T.h, h: T.w }, T }
-    : { A: A4P, B: { w: T.w, h: T.h }, T };
+  const B = opt.orient === "land" ? { w: T.h, h: T.w } : { w: T.w, h: T.h };
+  if (opt.nup === 2 && can2(T)) {
+    return opt.orient === "land"
+      ? { A: A4P, B, T, slots: [{ x: 0, y: 0 }, { x: 0, y: B.h }] }
+      : { A: { w: A4P.h, h: A4P.w }, B, T, slots: [{ x: 0, y: 0 }, { x: B.w, y: 0 }] };
+  }
+  const A = opt.orient === "land" ? { w: A4P.h, h: A4P.w } : A4P;
+  return { A, B, T, slots: [{ x: 0, y: 0 }], ng2: opt.nup === 2 };
 };
+// 印刷するページ「1-3, 5」を、0から始まる番号の並びにする。空欄・読めないときは全部
+function parsePages(s, n) {
+  const all = [...Array(n).keys()];
+  s = String(s || "").normalize("NFKC").replace(/[〜~ー－–—]/g, "-").trim();
+  if (!s) return { sel: all, bad: false };
+  const set = new Set();
+  for (const t of s.split(/[,、\s]+/).filter(Boolean)) {
+    const m = t.match(/^(\d*)-(\d*)$/) || t.match(/^(\d+)()$/);
+    if (!m) return { sel: all, bad: true };
+    let a = m[1] ? Number(m[1]) : 1, b = m[2] ? Number(m[2]) : (t.includes("-") ? n : a);
+    if (a > b) [a, b] = [b, a];
+    for (let i = Math.max(1, a); i <= Math.min(n, b); i++) set.add(i - 1);
+  }
+  return set.size ? { sel: [...set].sort((x, y) => x - y), bad: false } : { sel: all, bad: true };
+}
+// 色：グレー・白黒は、ページを画像にしてから色を変える
+const COLOR_DPI = 250;
+function toMode(src, mode) {
+  const c = document.createElement("canvas");
+  c.width = src.width; c.height = src.height;
+  const x = c.getContext("2d");
+  x.drawImage(src, 0, 0);
+  const im = x.getImageData(0, 0, c.width, c.height), d = im.data;
+  for (let i = 0; i < d.length; i += 4) {
+    let g = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    if (mode === "bw") g = g < 170 ? 0 : 255;
+    d[i] = d[i + 1] = d[i + 2] = g;
+  }
+  x.putImageData(im, 0, 0);
+  return c;
+}
+const canvasBytes = (c, type, q) => new Promise((ok) => c.toBlob((b) => ok(b.arrayBuffer()), type, q));
 const FIT_MARGIN = 5;                       // 「B5いっぱい」のときの余白(mm)。プリンターの印刷できない縁を避ける
 const PCT_MIN = 10, PCT_MAX = 400;
 
@@ -44,43 +83,63 @@ const TOOLS = {
   placeOnB5: {
     suffix: "_A4印刷用",
     // opt: { orient: "port"|"land", size: "actual"|"fit"|"custom", percent, rotate: 0|90,
-    //        pos: "topleft"|"center"|"free", dx, dy, frame }
-    async run(bytes, opt) {
-      const { PDFDocument, degrees, rgb } = PDFLib;
-      const { A, B } = sheet(opt);
+    //        pos: "topleft"|"center"|"free", dx, dy, frame, nup: 1|2, color: "color"|"gray"|"bw" }
+    // ext: { pages: "1-3,5"（空欄＝全部）, popt(i): i番目のページの設定, raster(i, r, px): ページを画像にする }
+    async run(bytes, opt, ext = {}) {
+      const { PDFDocument, degrees, rgb, pushGraphicsState, popGraphicsState, rectangle, clip, endPath } = PDFLib;
+      const { A, B, slots } = sheet(opt);
       const src = await PDFDocument.load(bytes, { ignoreEncryption: true });
       const out = await PDFDocument.create();
       const pages = src.getPages();
-      const info = [], sizes = [];
-      for (const p of pages) {
+      const sizes = pages.map((p) => {
         const { width: w, height: h } = p.getSize();            // pt
-        const own = ((p.getRotation().angle % 360) + 360) % 360;
-        sizes.push({ w, h, own });
-        const L = layout(w, h, own, opt);
+        return { w, h, own: ((p.getRotation().angle % 360) + 360) % 360 };
+      });
+      const { sel, bad } = parsePages(ext.pages, pages.length);
+      const info = [];
+      let page = null;
+      for (let k = 0; k < sel.length; k++) {
+        const i = sel[k], p = pages[i], { w, h, own } = sizes[i];
+        const po = ext.popt ? ext.popt(i) : opt;
+        const L = layout(w, h, own, po);
         const { r, s, left, top } = L;
-
-        const page = out.addPage([A.w * MM, A.h * MM]);
-        if (p.node.Contents()) {
-          // 画像にせずPDFのまま置くので、拡大しても文字や線はくっきりのまま
-          const emb = await out.embedPage(p);
-          const X0 = left * MM, Ytop = (A.h - top) * MM, sw = w * s, sh = h * s;
-          let o;
-          if (r === 90) o = { x: X0, y: Ytop, rotate: degrees(-90) };
-          else if (r === 180) o = { x: X0 + sw, y: Ytop, rotate: degrees(180) };
-          else if (r === 270) o = { x: X0 + sh, y: Ytop - sw, rotate: degrees(90) };
-          else o = { x: X0, y: Ytop - sh };
-          page.drawPage(emb, { ...o, xScale: s, yScale: s });
+        const sl = slots[k % slots.length];
+        if (k % slots.length === 0) page = out.addPage([A.w * MM, A.h * MM]);
+        const X0 = (sl.x + left) * MM, Ytop = (A.h - sl.y - top) * MM;
+        // 2ページずつのときは、となりの枠にはみ出さないように枠の中だけに描く
+        const clipIt = slots.length > 1;
+        if (clipIt) page.pushOperators(pushGraphicsState(), rectangle(sl.x * MM, (A.h - sl.y - B.h) * MM, B.w * MM, B.h * MM), clip(), endPath());
+        if (opt.color !== "gray" && opt.color !== "bw") {
+          if (p.node.Contents()) {
+            // 画像にせずPDFのまま置くので、拡大しても文字や線はくっきりのまま
+            const emb = await out.embedPage(p);
+            const sw = w * s, sh = h * s;
+            let o;
+            if (r === 90) o = { x: X0, y: Ytop, rotate: degrees(-90) };
+            else if (r === 180) o = { x: X0 + sw, y: Ytop, rotate: degrees(180) };
+            else if (r === 270) o = { x: X0 + sh, y: Ytop - sw, rotate: degrees(90) };
+            else o = { x: X0, y: Ytop - sh };
+            page.drawPage(emb, { ...o, xScale: s, yScale: s });
+          }
+        } else if (ext.raster) {
+          // グレー・白黒：ページを細かい画像にして色を変える
+          const px = Math.min(3500, Math.max(300, L.DW / 25.4 * COLOR_DPI));
+          const c = toMode(await ext.raster(i, r, px), opt.color);
+          const img = opt.color === "bw" ? await out.embedPng(await canvasBytes(c, "image/png"))
+            : await out.embedJpg(await canvasBytes(c, "image/jpeg", 0.88));
+          page.drawImage(img, { x: X0, y: Ytop - L.DH * MM, width: L.DW * MM, height: L.DH * MM });
         }
+        if (clipIt) page.pushOperators(popGraphicsState());
         if (opt.frame) {
           // 切り取り線：仕上がりの大きさの細い灰色の線
           page.drawRectangle({
-            x: 0, y: (A.h - B.h) * MM, width: B.w * MM, height: B.h * MM,
+            x: sl.x * MM, y: (A.h - sl.y - B.h) * MM, width: B.w * MM, height: B.h * MM,
             borderColor: rgb(0.6, 0.6, 0.6), borderWidth: 0.4,
           });
         }
-        info.push(L);
+        info.push({ ...L, page: i });
       }
-      return { pdf: await out.save(), pages: pages.length, info, sizes };
+      return { pdf: await out.save(), pages: pages.length, sel, bad, sheets: out.getPageCount(), info, sizes };
     },
   },
 };
@@ -128,13 +187,102 @@ function clearAll() {
   tempUrls.forEach((u) => URL.revokeObjectURL(u));
   tempUrls.clear();
   live.forEach((x) => {
-    x.bytes = null;
+    x.bytes = null; x.out = null;
     if (x.doc) { x.doc.destroy(); x.doc = null; }
-    x.bmp = null;
+    x.docP = null; x.bmp = null; x.bmpF = null;
   });
   live.clear();
   results.replaceChildren();
   $("clear").hidden = true;
+  $("merge").hidden = true;
+  $("mergeOut").replaceChildren();
+  if (printFrame) { printFrame.remove(); printFrame = null; }
+}
+
+// 画像（写真・スクリーンショット）を、1ページのPDFにする（この端末の中だけで）
+const IMG_DPI = 150, IMG_MAX = 4000;
+async function imageToPdf(file) {
+  const bmp = await createImageBitmap(file);          // スマホ写真の向き（EXIF）もここで直る
+  const W = bmp.width, H = bmp.height;
+  const k = Math.min(1, IMG_MAX / Math.max(W, H));
+  const c = document.createElement("canvas");
+  c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+  const x = c.getContext("2d");
+  x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height);
+  x.drawImage(bmp, 0, 0, c.width, c.height);
+  bmp.close();
+  const jpg = /jpe?g/i.test(file.type) || /\.jpe?g$/i.test(file.name);
+  const d = await PDFLib.PDFDocument.create();
+  const img = jpg ? await d.embedJpg(await canvasBytes(c, "image/jpeg", 0.92)) : await d.embedPng(await canvasBytes(c, "image/png"));
+  const p = d.addPage([W * 72 / IMG_DPI, H * 72 / IMG_DPI]);      // 150dpiの大きさとして置く
+  p.drawImage(img, { x: 0, y: 0, width: p.getWidth(), height: p.getHeight() });
+  return (await d.save()).buffer;
+}
+
+// 印刷：PDFを見えない枠で開いて、ブラウザの印刷画面を出す（どこにも送らない）
+let printFrame = null;
+const canPrint = !/iPhone|iPad|iPod|Android/i.test(navigator.userAgent) &&
+  !(navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+function printPdf(url) {
+  if (printFrame) printFrame.remove();
+  const f = document.createElement("iframe");
+  f.className = "printf"; f.title = "印刷用";
+  f.onload = () => { setTimeout(() => { try { f.contentWindow.focus(); f.contentWindow.print(); } catch (e) { window.open(url); } }, 300); };
+  f.src = url;
+  document.body.append(f);
+  printFrame = f;
+}
+function saveButtons(row, url, name, blob) {
+  row.replaceChildren();
+  const a = el("a", "btn primary", ICON.save + "<span>PDFを保存</span>");
+  a.href = url; a.download = name;
+  row.append(a);
+  if (canPrint) {
+    const pr = el("button", "btn secondary", ICON.print + "<span>印刷</span>");
+    pr.type = "button";
+    pr.addEventListener("click", () => printPdf(url));
+    row.append(pr);
+  }
+  const file = new File([blob], name, { type: "application/pdf" });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    const sh = el("button", "btn secondary", ICON.share + "<span>共有・印刷</span>");
+    sh.type = "button";
+    sh.addEventListener("click", () => navigator.share({ files: [file] }).catch(() => {}));
+    row.append(sh);
+  }
+}
+
+// いくつかの結果を、1つのPDFにまとめる（選んだ順）
+const refreshMerge = () => {
+  const n = [...live].filter((x) => x.out).length;
+  $("merge").hidden = n < 2;
+  $("merge").querySelector("span").textContent = `${n}つをまとめて1つのPDFにする`;
+};
+async function mergeAll() {
+  const outBox = $("mergeOut");
+  outBox.innerHTML = '<div class="busy"><span class="spin"></span>まとめています…</div>';
+  try {
+    const { PDFDocument } = PDFLib;
+    const m = await PDFDocument.create();
+    let n = 0;
+    for (const x of live) {
+      if (!x.out) continue;
+      const d = await PDFDocument.load(x.out);
+      for (const p of await m.copyPages(d, d.getPageIndices())) m.addPage(p);
+      n++;
+    }
+    const blob = new Blob([await m.save()], { type: "application/pdf" });
+    const url = URL.createObjectURL(blob);
+    tempUrls.add(url);
+    const name = `まとめて${n}件_A4印刷用.pdf`;
+    outBox.innerHTML = `<div class="sum"><div class="big">${n}つを1つのPDFにしました（${m.getPageCount()}枚）</div></div>`;
+    const row = el("div", "row");
+    saveButtons(row, url, name, blob);
+    outBox.append(row);
+  } catch (e) {
+    outBox.innerHTML = "";
+    outBox.append(Object.assign(el("div", "err"), { textContent: `まとめられませんでした（${e.message}）` }));
+  }
 }
 
 const $ = (id) => document.getElementById(id);
@@ -146,11 +294,13 @@ input.addEventListener("change", () => { handle([...input.files]); input.value =
 ["dragleave", "drop"].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
 drop.addEventListener("drop", (e) => handle([...e.dataTransfer.files]));
 $("clear").addEventListener("click", clearAll);
+$("merge").addEventListener("click", mergeAll);
 window.addEventListener("pagehide", clearAll);
 
 const ICON = {
   file: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3v4a1 1 0 0 0 1 1h4"/><path d="M17 21H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h7l5 5v11a2 2 0 0 1-2 2z"/></svg>',
   save: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>',
+  print: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 9V3h10v6"/><rect x="3" y="9" width="18" height="8" rx="2"/><path d="M7 14h10v7H7z"/></svg>',
   share: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9H5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-9a1 1 0 0 0-1-1h-1"/><path d="M12 15V3"/><path d="m8 7 4-4 4 4"/></svg>',
 };
 
@@ -201,6 +351,8 @@ const cleanOpt = (o) => {
     tgt: o.tgt === "custom" || TARGETS.some((t) => t[0] === o.tgt) ? o.tgt : "B5",
     tw: clampMM(n(o.tw, 182), A4P.h),
     th: clampMM(n(o.th, 257), A4P.h),
+    nup: Number(o.nup) === 2 ? 2 : 1,
+    color: ["gray", "bw"].includes(o.color) ? o.color : "color",
   };
 };
 
@@ -257,14 +409,22 @@ async function handle(files) {
     results.prepend(box);
     $("clear").hidden = false;
 
-    if (!/\.pdf$/i.test(f.name) && f.type !== "application/pdf") {
-      status.className = "err"; status.textContent = "PDFではないので変換できません。";
+    const isImg = /^image\//.test(f.type) || /\.(jpe?g|png|webp|gif|bmp)$/i.test(f.name);
+    if (!isImg && !/\.pdf$/i.test(f.name) && f.type !== "application/pdf") {
+      status.className = "err"; status.textContent = "PDF・画像（JPG・PNG）ではないので変換できません。";
       continue;
     }
+    let bytes, locked = false;
+    if (isImg) {
+      try { bytes = await imageToPdf(f); }
+      catch (e) {
+        status.className = "err"; status.textContent = "この画像は読み込めませんでした（JPG・PNGなら使えます）。";
+        continue;
+      }
+    } else bytes = await f.arrayBuffer();
 
     // 保護（暗号化）されたPDFは、この端末の中で保護を外してから使う
-    let bytes = await f.arrayBuffer(), locked = false;
-    try {
+    if (!isImg) try {
       const u = await PDFDecrypt.unlock(bytes);
       bytes = u.bytes; locked = u.encrypted;
     } catch (e) {
@@ -279,9 +439,37 @@ async function handle(files) {
       }
       // それ以外は保護なしとして、そのまま進める
     }
-    const item = { bytes, url: null, doc: null, bmp: null, locked };
+    const item = { bytes, url: null, doc: null, docP: null, bmp: null, bmpF: null, out: null, locked };
     live.add(item);
-    const opt = { orient: "port", size: "actual", percent: 100, rotate: 0, pos: "topleft", dx: 0, dy: 0, frame: true, tgt: "B5", tw: 182, th: 257 };
+    // 写真・スクショは大きさがまちまちなので、最初は「いっぱい」にする
+    const opt = { orient: "port", size: isImg ? "fit" : "actual", percent: 100, rotate: 0, pos: "topleft", dx: 0, dy: 0,
+      frame: true, tgt: "B5", tw: 182, th: 257, nup: 1, color: "color" };
+    // ページごとの設定（「ページごとに変える」のときだけ使う）
+    const PK = ["size", "percent", "rotate", "pos", "dx", "dy"];
+    const pick = (o) => Object.fromEntries(PK.map((x) => [x, o[x]]));
+    let per = false, pageOpt = {};
+    let pagesTxt = "";          // 印刷するページ（空欄＝全部）
+    let sel = null;             // 印刷するページの番号の並び
+    // pdf.jsでこのPDFを開く（プレビューとグレー・白黒用。元データのコピーを渡す）
+    const getDoc = () => {
+      if (!item.docP) {
+        item.docP = loadPdfjs().then((pdfjs) => pdfjs.getDocument({ data: new Uint8Array(item.bytes.slice(0)), isEvalSupported: false }).promise)
+          .then((d) => (item.doc = d));
+      }
+      return item.docP;
+    };
+    const raster = async (i, r, px) => {
+      const page = await (await getDoc()).getPage(i + 1);
+      const vp1 = page.getViewport({ scale: 1, rotation: r });
+      const vp = page.getViewport({ scale: px / vp1.width, rotation: r });
+      const c = document.createElement("canvas");
+      c.width = Math.ceil(vp.width); c.height = Math.ceil(vp.height);
+      const x = c.getContext("2d");
+      x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height);
+      await page.render({ canvasContext: x, viewport: vp }).promise;
+      page.cleanup();
+      return c;
+    };
     let view = "b5";           // プレビュー："b5"＝切ったあとの仕上がり  "a4"＝印刷するA4の紙全体
     let touchedOrient = false;
 
@@ -331,6 +519,19 @@ async function handle(files) {
       '<input type="checkbox" checked><span><b>切り取り線を印刷する</b><br>' +
       '<small></small></span>');
     const frameTxt = frameBox.querySelector("small");
+    const segNup = seg("nup", [["1", "1ページずつ"], ["2", "2ページずつ"]], "1");
+    const segColor = seg("color", [["color", "カラー"], ["gray", "グレー"], ["bw", "白黒"]], "color");
+    const colorTxt = el("small", "pmsg");
+    const pagesBox = el("div", "pwrow",
+      '<input type="text" inputmode="numeric" maxlength="60" placeholder="空欄＝全部（例：1-3, 5）" aria-label="印刷するページ">');
+    const pagesIn = pagesBox.querySelector("input");
+    const pagesMsg = el("small", "pmsg");
+    const perBox = el("label", "check",
+      '<input type="checkbox"><span><b>ページごとに大きさ・位置を変える</b><br>' +
+      '<small>オンにすると、プレビューで見ているページだけが変わります。ページは「前・次」で切り替えます。</small></span>');
+    const perIn = perBox.querySelector("input");
+    const pageField = field("印刷するページ", pagesBox, pagesMsg, perBox);
+    pageField.hidden = true;
     const pre = el("div", "preset",
       '<div class="pwrow"><select aria-label="保存した設定"></select>' +
       '<button type="button" class="btn ghost" data-a="del" hidden>削除</button></div>' +
@@ -342,9 +543,12 @@ async function handle(files) {
       field("よく使う設定", pre),
       field("仕上がりの大きさ（切り取り線の枠）", tgtBox),
       field("仕上がりの向き", segOrient),
+      field("1枚の紙に印刷する数", segNup),
+      pageField,
       field("書類の大きさ", segSize, pct),
       field("書類の向き", segRot),
       field("書類の位置（プレビューでドラッグしても動かせます）", segPos),
+      field("色", segColor, colorTxt),
       frameBox);
     const sum = el("div", "sum");
     const warn = el("div", "err"); warn.hidden = true;
@@ -364,8 +568,9 @@ async function handle(files) {
       if (!L) return;
       const avail = pvcol.clientWidth;
       if (!avail) return;
-      const { A, B } = sheet(opt);
+      const { A, B, slots } = sheet(opt);
       const P = view === "b5" ? B : A;
+      const U = { w: slots[slots.length - 1].x + B.w, h: slots[slots.length - 1].y + B.h };   // 仕上がりの枠が並ぶ範囲
       const V = { x: -VIEW_PAD, y: -VIEW_PAD, w: P.w + VIEW_PAD * 2, h: P.h + VIEW_PAD * 2 };
       const wide = matchMedia("(min-width: 860px)").matches;
       const maxH = window.innerHeight * (wide ? 0.8 : 0.62);
@@ -384,12 +589,26 @@ async function handle(files) {
       c.fillStyle = "#cbd2db"; c.fillRect(V.x, V.y, V.w, V.h);                // 紙の外
       c.fillStyle = "#fff"; c.fillRect(0, 0, P.w, P.h);                         // 紙
 
+      // グレー・白黒のときは、プレビューも同じ色にする
+      const bmp = () => {
+        const b = item.bmp;
+        if (opt.color === "color" || !b) return b && b.cv;
+        if (!item.bmpF || item.bmpF.src !== b.cv || item.bmpF.mode !== opt.color) item.bmpF = { src: b.cv, mode: opt.color, cv: toMode(b.cv, opt.color) };
+        return item.bmpF.cv;
+      };
       const drawDoc = () => {
-        if (item.bmp && item.bmp.pg === pg && item.bmp.r === L.r) c.drawImage(item.bmp.cv, L.left, L.top, L.DW, L.DH);
+        if (item.bmp && item.bmp.pg === pg && item.bmp.r === L.r) c.drawImage(bmp(), L.left, L.top, L.DW, L.DH);
         else { c.fillStyle = "#cfe0f3"; c.fillRect(L.left, L.top, L.DW, L.DH); }
       };
       c.save(); c.globalAlpha = 0.3; drawDoc(); c.restore();                  // 紙の外にはみ出た部分は薄く
-      c.save(); c.beginPath(); c.rect(0, 0, P.w, P.h); c.clip(); drawDoc(); c.restore();
+      c.save(); c.beginPath(); c.rect(0, 0, slots.length > 1 ? B.w : P.w, slots.length > 1 ? B.h : P.h); c.clip(); drawDoc(); c.restore();
+      if (view === "a4" && slots.length > 1) {
+        // 2ページずつ：となりの枠には次のページが入る
+        const s2 = slots[1];
+        c.fillStyle = "#eef3f9"; c.fillRect(s2.x, s2.y, B.w, B.h);
+        c.fillStyle = "#5b6675"; c.font = "700 7px sans-serif"; c.textAlign = "center"; c.textBaseline = "middle";
+        c.fillText("次のページが入ります", s2.x + B.w / 2, s2.y + B.h / 2);
+      }
       c.strokeStyle = "#2c5282"; c.lineWidth = 1.5 * px; c.setLineDash([4 * px, 3 * px]);
       c.strokeRect(L.left, L.top, L.DW, L.DH);                                  // 書類の外枠（画面だけ）
       c.setLineDash([]);
@@ -397,7 +616,7 @@ async function handle(files) {
       if (view === "a4") {
         // 切り落とす部分に斜線（画面だけ。印刷はされない）
         c.save();
-        c.beginPath(); c.rect(B.w, 0, A.w - B.w, A.h); c.rect(0, B.h, B.w, A.h - B.h); c.clip();
+        c.beginPath(); c.rect(U.w, 0, A.w - U.w, A.h); c.rect(0, U.h, U.w, A.h - U.h); c.clip();
         c.fillStyle = "rgba(179,38,30,.08)"; c.fillRect(0, 0, A.w, A.h);
         c.strokeStyle = "rgba(179,38,30,.45)"; c.lineWidth = 1 * px;
         c.beginPath();
@@ -405,10 +624,10 @@ async function handle(files) {
         c.stroke();
         c.restore();
         c.fillStyle = "#b3261e"; c.font = "700 6.5px sans-serif"; c.textAlign = "center"; c.textBaseline = "middle";
-        const rw = A.w - B.w, bh = A.h - B.h;
-        if (bh > 8) c.fillText(`切り落とす（${cm(bh)}cm）`, B.w / 2, B.h + bh / 2);
+        const rw = A.w - U.w, bh = A.h - U.h;
+        if (bh > 8) c.fillText(`切り落とす（${cm(bh)}cm）`, U.w / 2, U.h + bh / 2);
         if (rw > 8) {
-          c.save(); c.translate(B.w + rw / 2, B.h / 2); c.rotate(Math.PI / 2);
+          c.save(); c.translate(U.w + rw / 2, U.h / 2); c.rotate(Math.PI / 2);
           c.fillText(`切り落とす（${cm(rw)}cm）`, 0, 0); c.restore();
         }
       }
@@ -416,7 +635,7 @@ async function handle(files) {
       // 切り取り線（印刷される灰色の線）
       if (opt.frame) {
         c.strokeStyle = "#8c8c8c"; c.lineWidth = Math.max(0.14, 1.2 * px);
-        c.strokeRect(0, 0, B.w, B.h);
+        for (const s of view === "a4" ? slots : [{ x: 0, y: 0 }]) c.strokeRect(s.x, s.y, B.w, B.h);
       }
 
       // 寸法（紙の外側に）
@@ -440,22 +659,9 @@ async function handle(files) {
       rendering = true;
       (async () => {
         try {
-          const pdfjs = await loadPdfjs();
-          if (!item.doc) {
-            if (!item.bytes) return;
-            // 元データのコピーを渡す（pdf.jsは渡したデータを使い切るため）
-            item.doc = await pdfjs.getDocument({ data: new Uint8Array(item.bytes.slice(0)), isEvalSupported: false }).promise;
-          }
-          const page = await item.doc.getPage(pg + 1);
+          if (!item.bytes) return;
           const r = L.r, thePg = pg;
-          const vp1 = page.getViewport({ scale: 1, rotation: r });
-          const vp = page.getViewport({ scale: want / vp1.width, rotation: r });
-          const off = document.createElement("canvas");
-          off.width = Math.ceil(vp.width); off.height = Math.ceil(vp.height);
-          const oc = off.getContext("2d");
-          oc.fillStyle = "#fff"; oc.fillRect(0, 0, off.width, off.height);
-          await page.render({ canvasContext: oc, viewport: vp }).promise;
-          page.cleanup();
+          const off = await raster(thePg, r, want);
           if (item.bytes) item.bmp = { cv: off, pg: thePg, r };
         } catch (e) {
           hint.textContent = "このPDFは中身のプレビューを表示できません（保存するPDFには影響ありません）";
@@ -472,18 +678,28 @@ async function handle(files) {
     const show = () => {
       L = curLayout();
       if (!L) return;
-      const { A, B, T } = sheet(opt);
-      const rw = A.w - B.w, bh = A.h - B.h;
+      const { A, B, T, slots, ng2 } = sheet(opt);
+      const two = slots.length > 1;
+      const U = { w: slots[slots.length - 1].x + B.w, h: slots[slots.length - 1].y + B.h };
+      const rw = A.w - U.w, bh = A.h - U.h;
       const nm = T.name;
       const cuts = [rw > 0.5 ? `右を${cm(rw)}cm` : "", bh > 0.5 ? `下を${cm(bh)}cm` : ""].filter(Boolean).join("・");
+      const mid = opt.orient === "land" ? "上下の真ん中" : "左右の真ん中";
+      const after = two
+        ? `A4${opt.orient === "land" ? "縦" : "横"}の紙に2ページずつ並びます。${cuts ? cuts + " 切り、" : ""}${mid}の線で切ると${nm}が2枚になります`
+        : cuts ? `A4の紙の ${cuts} 切ると${nm}になります${opt.frame ? "（灰色の線に沿って）" : ""}` : "切らずにそのまま使えます";
       sum.innerHTML = `<div class="lbl">できあがり</div>
         <div class="big">${nm}（${B.w}×${B.h}mm）の紙に、書類が ${Math.round(L.DW)}×${Math.round(L.DH)}mm（${Math.round(L.s * 100)}%）で入ります</div>
         <div class="lbl" style="margin-top:8px">印刷したあと</div>
-        <div class="big">${cuts ? `A4の紙の ${cuts} 切ると${nm}になります${opt.frame ? "（灰色の線に沿って）" : ""}` : "切らずにそのまま使えます"}</div>` +
-        (T.cut ? `<div class="lbl" style="margin-top:8px">A4より大きい枠は作れないので、${T.w}×${T.h}mmにしました</div>` : "");
+        <div class="big">${after}</div>` +
+        (T.cut ? `<div class="lbl" style="margin-top:8px">A4より大きい枠は作れないので、${T.w}×${T.h}mmにしました</div>` : "") +
+        (ng2 ? `<div class="lbl" style="margin-top:8px">${nm}はA4に2つ並ばないので、1ページずつにしています（2ページずつはA5以下で使えます）</div>` : "");
       legend.innerHTML = view === "b5"
         ? `切ったあとの${nm}の紙です。白い部分が仕上がりの紙、外の灰色に出た書類は切り落とされます。`
         : `印刷するA4の紙全体です。赤い斜線は切り落とす部分です（斜線は印刷されません）。${opt.frame ? "灰色の線が切り取り線として印刷されます。" : ""}`;
+      colorTxt.textContent = opt.color === "color" ? "" : opt.color === "gray"
+        ? "色を灰色の濃さに変えます。ページを細かい画像にしてから変えるので、保存に少し時間がかかります。"
+        : "黒と白だけにします。薄い文字もはっきりします。ページを細かい画像にしてから変えるので、保存に少し時間がかかります。";
       segView.firstChild.textContent = `仕上がり（${nm}）`;
       segSize.children[1].textContent = T.name.length > 3 ? "枠いっぱい" : `${nm}いっぱい`;
       frameTxt.textContent = `${nm}の大きさの細い灰色の線が紙に印刷されます。線に沿ってハサミで切れば、ちょうど${nm}になります。`;
@@ -496,12 +712,24 @@ async function handle(files) {
     let timer = 0;
     const later = () => { clearTimeout(timer); timer = setTimeout(update, 300); };
 
+    let running = 0;
     const update = async () => {
+      const my = ++running;
+      // グレー・白黒は時間がかかるので、作っている間はボタンの代わりに表示する
+      if (opt.color !== "color") btns.replaceChildren(el("div", "busy", '<span class="spin"></span>作っています…'));
       try {
-        let r = await TOOLS.placeOnB5.run(item.bytes, opt);
-        sizes = r.sizes;
-        if (pg >= sizes.length) pg = 0;
-        const i0 = r.info[0];
+        if (per) pageOpt[pg] = pick(opt);
+        let r = await TOOLS.placeOnB5.run(item.bytes, opt, {
+          pages: pagesTxt, raster,
+          popt: (i) => (per ? { ...opt, ...pageOpt[i] } : opt),
+        });
+        if (my !== running) return;            // もっと新しい変更が来ている
+        sizes = r.sizes; sel = r.sel;
+        if (!sel.includes(pg)) pg = sel[0];
+        pageField.hidden = r.pages < 2;
+        pagesMsg.textContent = r.bad ? "ページの書き方が読めないので、全部のページにしています（例：1-3, 5）"
+          : `${r.pages}ページのうち ${sel.length}ページを、A4 ${r.sheets}枚に印刷します`;
+        const i0 = layout(sizes[sel[0]].w, sizes[sel[0]].h, sizes[sel[0]].own, { ...opt, size: "actual" });
         // 最初だけ：横長の書類なら「横」にしておく
         if (!touchedOrient) {
           touchedOrient = true;
@@ -509,33 +737,24 @@ async function handle(files) {
         }
         const pn = paperName(i0.dwMM, i0.dhMM);
         meta.textContent = `元の大きさ ${Math.round(i0.dwMM)}×${Math.round(i0.dhMM)}mm` +
-          (pn ? `（${pn}・${i0.dwMM > i0.dhMM ? "横" : "縦"}）` : "") + `・${r.pages}ページ` +
+          (pn ? `（${pn}・${i0.dwMM > i0.dhMM ? "横" : "縦"}）` : "") + (isImg ? "・画像" : `・${r.pages}ページ`) +
           (item.locked ? "・保護付きPDF" : "");
-        nav.hidden = r.pages < 2;
-        navTxt.textContent = `${pg + 1} / ${r.pages}ページ`;
+        nav.hidden = sel.length < 2;
+        navTxt.textContent = navLabel();
         show();
-        const over = r.info.map((x, n) => (x.over ? n + 1 : 0)).filter(Boolean);
+        const over = r.info.filter((x) => x.over).map((x) => x.page + 1);
         warn.hidden = !over.length;
-        warn.textContent = over.length ? `${over.length === r.pages && r.pages > 1 ? "全" : over.join(", ")}ページ目は${sheet(opt).T.name}からはみ出します。はみ出た部分は切り落とされます。` : "";
+        warn.textContent = over.length ? `${over.length === sel.length && sel.length > 1 ? "全" : over.join(", ")}ページ目は${sheet(opt).T.name}からはみ出します。はみ出た部分は切り落とされます。` : "";
 
         if (item.url) { URL.revokeObjectURL(item.url); tempUrls.delete(item.url); }
-        const outName = f.name.replace(/\.pdf$/i, "") + TOOLS.placeOnB5.suffix + ".pdf";
+        const outName = f.name.replace(/\.(pdf|jpe?g|png|webp|gif|bmp)$/i, "") + TOOLS.placeOnB5.suffix + ".pdf";
+        item.out = r.pdf;
         const blob = new Blob([r.pdf], { type: "application/pdf" });
         item.url = URL.createObjectURL(blob);
         tempUrls.add(item.url);
         r = null;
-
-        btns.replaceChildren();
-        const a = el("a", "btn primary", ICON.save + "<span>A4の印刷用PDFを保存</span>");
-        a.href = item.url; a.download = outName;
-        btns.append(a);
-        const outFile = new File([blob], outName, { type: "application/pdf" });
-        if (navigator.canShare && navigator.canShare({ files: [outFile] })) {
-          const sh = el("button", "btn secondary", ICON.share + "<span>共有・印刷</span>");
-          sh.type = "button";
-          sh.addEventListener("click", () => navigator.share({ files: [outFile] }).catch(() => {}));
-          btns.append(sh);
-        }
+        saveButtons(btns, item.url, outName, blob);
+        refreshMerge();
         status.remove();
       } catch (e) {
         status.className = "err";
@@ -544,17 +763,34 @@ async function handle(files) {
       }
     };
 
-    // ページ切り替え（プレビューだけ。設定は全ページ共通）
+    // ページ切り替え（印刷するページだけを順に見る）
     const prev = el("button", "btn ghost", "‹ 前"), next = el("button", "btn ghost", "次 ›");
     prev.type = next.type = "button";
     const navTxt = el("span");
     nav.append(prev, navTxt, next);
+    const navLabel = () => `${pg + 1}ページ目（${sel.indexOf(pg) + 1} / ${sel.length}）${per ? "・このページだけ変えられます" : ""}`;
+    // ページごとの設定を画面のボタンに反映する
+    const syncPageUI = () => {
+      press(segSize, opt.size); press(segRot, String(opt.rotate)); press(segPos, opt.pos);
+      range.value = num.value = clampPct(opt.percent);
+    };
     const go = (d) => {
-      if (!sizes) return;
-      pg = (pg + d + sizes.length) % sizes.length;
-      navTxt.textContent = `${pg + 1} / ${sizes.length}ページ`;
+      if (!sel) return;
+      if (per) pageOpt[pg] = pick(opt);
+      pg = sel[(sel.indexOf(pg) + d + sel.length) % sel.length];
+      if (per) { Object.assign(opt, pageOpt[pg]); syncPageUI(); }
+      navTxt.textContent = navLabel();
       show();
     };
+    pagesIn.addEventListener("input", () => { pagesTxt = pagesIn.value; later(); });
+    perIn.addEventListener("change", () => {
+      per = perIn.checked;
+      pageOpt = {};
+      // オンにした時点の設定を、全部のページの最初の設定にする
+      if (per) for (let i = 0; i < (sizes ? sizes.length : 0); i++) pageOpt[i] = pick(opt);
+      navTxt.textContent = navLabel();
+      update();
+    });
     prev.addEventListener("click", () => go(-1));
     next.addEventListener("click", () => go(1));
 
@@ -571,7 +807,8 @@ async function handle(files) {
       const g = b.parentElement;
       press(g, b.dataset.v);
       const key = g.dataset.name, v = b.dataset.v;
-      opt[key] = key === "rotate" ? Number(v) : v;
+      opt[key] = key === "rotate" || key === "nup" ? Number(v) : v;
+      if (key === "nup" && opt.pos === "free") opt.pos = "topleft";
       if (key === "orient") { touchedOrient = true; if (opt.pos === "free") opt.pos = "topleft"; }
       if (key === "size" && v === "custom") opt.percent = Number(range.value);
       show();
@@ -632,6 +869,7 @@ async function handle(files) {
       Object.assign(opt, cleanOpt(o));
       touchedOrient = true;
       press(segOrient, opt.orient); press(segSize, opt.size); press(segRot, String(opt.rotate));
+      press(segNup, String(opt.nup)); press(segColor, opt.color);
       frameBox.querySelector("input").checked = opt.frame;
       syncTgt();
       range.value = num.value = opt.percent;
