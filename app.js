@@ -245,7 +245,7 @@ function saveButtons(row, url, name, blob) {
   }
   const file = new File([blob], name, { type: "application/pdf" });
   if (navigator.canShare && navigator.canShare({ files: [file] })) {
-    const sh = el("button", "btn secondary", ICON.share + "<span>共有・印刷</span>");
+    const sh = el("button", "btn secondary", ICON.share + `<span>${canPrint ? "共有" : "共有・印刷"}</span>`);
     sh.type = "button";
     sh.addEventListener("click", () => navigator.share({ files: [file] }).catch(() => {}));
     row.append(sh);
