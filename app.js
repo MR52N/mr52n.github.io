@@ -1028,6 +1028,16 @@ async function handle(files) {
   window.addEventListener("appinstalled", () => { box.hidden = true; });
 })();
 
+// ---- 広告（Google AdSense）：公開しているWeb版でだけ読み込む。ソフト版・手元の確認では読み込まない ----
+const AD_CLIENT = "ca-pub-4107621614420786";
+if (location.hostname === "mr52n.github.io") {
+  const s = document.createElement("script");
+  s.async = true; s.crossOrigin = "anonymous";
+  s.src = "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=" + AD_CLIENT;
+  document.head.append(s);
+  $("adNote").hidden = false;
+}
+
 if ("serviceWorker" in navigator && location.protocol !== "file:") {
   navigator.serviceWorker.register("sw.js");
 }

@@ -2,8 +2,9 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8">
-<!-- 外部への送信を禁止：このアプリ自身のファイル以外とは通信しない -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self'; connect-src 'self' blob:; frame-src blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<!-- 通信してよい相手：このアプリ自身と、広告（Google AdSense）だけ。PDFはどこにも送らない -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://pagead2.googlesyndication.com https://*.googlesyndication.com https://*.google.com https://*.doubleclick.net https://*.gstatic.com https://*.adtrafficquality.google; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; worker-src 'self'; connect-src 'self' blob: https://*.google.com https://*.googlesyndication.com https://*.doubleclick.net https://*.adtrafficquality.google; frame-src blob: https://*.google.com https://*.googlesyndication.com https://*.doubleclick.net https://*.adtrafficquality.google; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="google-adsense-account" content="ca-pub-4107621614420786">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>B5→A4印刷｜B5の書類をA4プリンターで印刷してB5ノートに貼る無料ツール</title>
@@ -188,6 +189,7 @@ main { max-width:560px; margin:0 auto; padding:18px 16px calc(32px + env(safe-ar
   <div class="note">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
     <span>PDFはこの端末の中だけで変換され、どこにも送信・保存されません。画面を閉じると、変換したデータも消えます。<br>
+    <span id="adNote" hidden>このページには広告（Google AdSense）が表示されます。広告の表示のためにGoogleと通信し、cookieが使われることがありますが、PDFや画像の中身は広告会社にも送りません。<a href="privacy.html">プライバシーポリシー</a><br></span>
     印刷は「用紙A4・倍率100%（実際のサイズ）」で。「用紙に合わせる」だと少し縮むことがあります。横向きのPDFは、印刷の向きも「横」にしてください。</span>
   </div>
 </main>

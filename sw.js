@@ -1,8 +1,8 @@
 // 一度開いたら電波がなくても動くように、アプリ自身のファイルだけを端末に保存する。
 // PDF（ユーザーのファイル）は絶対に保存しない。
 // 更新したら番号を上げる（上げないと、使う人の端末に古い版が残る）
-const CACHE = "b5toa4-v22";
-const FILES = ["./", "index.html", "theme.js", "app.js", "pdf-lib.min.js", "decrypt.js", "pdfjs.js", "pdfjs.worker.js", "manifest.webmanifest",
+const CACHE = "b5toa4-v23";
+const FILES = ["./", "index.html", "theme.js", "app.js", "pdf-lib.min.js", "decrypt.js", "pdfjs.js", "pdfjs.worker.js", "manifest.webmanifest", "privacy.html",
   "icon-180.png", "icon-192.png", "icon-512.png"];
 const ALLOWED = new Set(FILES.map((f) => new URL(f, self.registration.scope).href));
 

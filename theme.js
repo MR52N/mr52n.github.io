@@ -17,6 +17,7 @@
   document.addEventListener("DOMContentLoaded", () => {
     const b = document.getElementById("theme");
     apply(root.dataset.theme);
+    if (!b) return;                       // 切り替えボタンがないページ（プライバシーポリシーなど）
     b.addEventListener("click", () => {
       const t = root.dataset.theme === "dark" ? "light" : "dark";
       apply(t);
