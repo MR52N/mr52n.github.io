@@ -407,7 +407,8 @@ function askPassword(box, status, bytes) {
   });
 }
 
-const VIEW_PAD = 12;   // プレビューで紙の外側に見せる余白(mm)。はみ出た部分と寸法を見せる
+const VIEW_PAD = 12;
+const CORNERS = [[0, 0], [1, 0], [0, 1], [1, 1]];   // 書類の四すみ（左上・右上・左下・右下）   // プレビューで紙の外側に見せる余白(mm)。はみ出た部分と寸法を見せる
 
 async function handle(files) {
   for (const f of files) {
@@ -497,7 +498,7 @@ async function handle(files) {
     cv.setAttribute("role", "img");
     cv.setAttribute("aria-label", "印刷プレビュー。ドラッグで移動、ピンチ・ホイールで拡大縮小、矢印キーで移動、＋−キーで拡大縮小");
     stage.append(cv);
-    const hint = el("div", "hint", "書類をドラッグで移動・2本指（パソコンはホイール）で拡大縮小");
+    const hint = el("div", "hint", "書類をドラッグで移動・四すみの□をドラッグで拡大縮小（2本指・ホイールでも）");
     const legend = el("div", "legend");
     const nav = el("div", "pnav"); nav.hidden = true;
     pvcol.append(segView, stage, hint, legend, nav);
@@ -630,6 +631,13 @@ async function handle(files) {
       c.strokeStyle = "#2c5282"; c.lineWidth = 1.5 * px; c.setLineDash([4 * px, 3 * px]);
       c.strokeRect(L.left, L.top, L.DW, L.DH);                                  // 書類の外枠（画面だけ）
       c.setLineDash([]);
+      // 四すみのつまみ（ドラッグで、縦横の比率はそのまま拡大縮小。画面だけ）
+      const hs = 9 * px;
+      c.fillStyle = "#fff"; c.strokeStyle = "#2c5282"; c.lineWidth = 1.5 * px;
+      for (const [cx, cy] of CORNERS) {
+        const x = L.left + cx * L.DW, y = L.top + cy * L.DH;
+        c.fillRect(x - hs / 2, y - hs / 2, hs, hs); c.strokeRect(x - hs / 2, y - hs / 2, hs, hs);
+      }
 
       if (view === "a4") {
         // 切り落とす部分に斜線（画面だけ。印刷はされない）
@@ -964,19 +972,50 @@ async function handle(files) {
           mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, left: cur.left, top: cur.top, DW: cur.DW, DH: cur.DH };
       }
     };
+    // 四すみのつまみの上か（指はつかみやすいように広め）
+    const cornerAt = (m, touch) => {
+      if (!L) return null;
+      const tol = (touch ? 20 : 10) / k;
+      for (const [cx, cy] of CORNERS) {
+        if (Math.abs(m.x - (L.left + cx * L.DW)) < tol && Math.abs(m.y - (L.top + cy * L.DH)) < tol) return [cx, cy];
+      }
+      return null;
+    };
+    const CURSOR = (c) => (c ? (c[0] === c[1] ? "nwse-resize" : "nesw-resize") : "");
     cv.addEventListener("pointerdown", (e) => {
       if (!L) return;
       cv.setPointerCapture(e.pointerId);
-      pts.set(e.pointerId, toMM(e));
+      const m = toMM(e);
+      const cn = pts.size ? null : cornerAt(m, e.pointerType === "touch");
+      pts.set(e.pointerId, m);
       stage.classList.add("grab");
-      begin();
+      if (cn) {
+        // つまんだ角の反対の角を動かさずに、比率そのままで大きさを変える
+        g0 = { mode: "resize", cn, s: L.s, DW: L.DW, DH: L.DH,
+          ax: L.left + (1 - cn[0]) * L.DW, ay: L.top + (1 - cn[1]) * L.DH };
+      } else begin();
       e.preventDefault();
     });
     cv.addEventListener("pointermove", (e) => {
-      if (!pts.has(e.pointerId) || !g0) return;
+      if (!pts.has(e.pointerId) || !g0) {
+        if (!pts.size && e.pointerType !== "touch") cv.style.cursor = CURSOR(cornerAt(toMM(e), false));
+        return;
+      }
       pts.set(e.pointerId, toMM(e));
       const p = [...pts.values()];
-      if (g0.mode === "move" && p.length === 1) {
+      if (g0.mode === "resize" && p.length === 1) {
+        const f = Math.max((g0.cn[0] ? p[0].x - g0.ax : g0.ax - p[0].x) / g0.DW,
+          (g0.cn[1] ? p[0].y - g0.ay : g0.ay - p[0].y) / g0.DH);
+        const v = clampPct(g0.s * 100 * Math.max(0.01, f));
+        opt.size = "custom"; opt.percent = v;
+        range.value = num.value = v;
+        press(segSize, "custom");
+        const a = curLayout();
+        opt.pos = "free";
+        opt.dx = g0.cn[0] ? g0.ax : g0.ax - a.DW;
+        opt.dy = g0.cn[1] ? g0.ay : g0.ay - a.DH;
+        show();
+      } else if (g0.mode === "move" && p.length === 1) {
         moveTo(g0.left + p[0].x - g0.p.x, g0.top + p[0].y - g0.p.y);
       } else if (g0.mode === "pinch" && p.length >= 2) {
         const [a, b] = p;
